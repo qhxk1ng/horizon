@@ -4,50 +4,26 @@ import { sanitizeDriverName } from './db.js';
 
 export const SESSION_COOKIE = 'horizon_session';
 export const OAUTH_STATE_COOKIE = 'horizon_oauth_state';
-export const ADMIN_COOKIE = 'horizon_admin_session';
 const SESSION_MAX_AGE = 30 * 24 * 60 * 60;
-const ADMIN_MAX_AGE = 12 * 60 * 60;
+const DEFAULT_ADMIN_EMAIL = 'abrahambennyy@gmail.com';
 
-export function adminPassword() {
-  if (process.env.ADMIN_PASSWORD) return process.env.ADMIN_PASSWORD;
-  return process.env.NODE_ENV === 'production' ? '' : 'admin';
+export function adminEmail() {
+  const val = process.env.ADMIN_EMAIL;
+  return (val === undefined ? DEFAULT_ADMIN_EMAIL : val).trim().toLowerCase();
 }
 
-export function verifyAdminPassword(candidate) {
-  const expected = adminPassword();
-  if (!expected || typeof candidate !== 'string' || !candidate) return false;
-  const a = crypto.createHash('sha256').update(expected).digest();
-  const b = crypto.createHash('sha256').update(candidate).digest();
-  return crypto.timingSafeEqual(a, b);
+export function isAdminEmail(email) {
+  const expected = adminEmail();
+  return Boolean(expected && typeof email === 'string' && email.trim().toLowerCase() === expected);
 }
 
-export function makeAdminToken() {
-  const secret = adminPassword();
-  if (!secret) return '';
-  const exp = Date.now() + ADMIN_MAX_AGE * 1000;
-  const nonce = crypto.randomBytes(12).toString('hex');
-  const payload = `${exp}.${nonce}`;
-  const sig = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
-  return `${payload}.${sig}`;
-}
-
-export function verifyAdminToken(token) {
-  const secret = adminPassword();
-  if (!secret || !token || typeof token !== 'string') return false;
-  const parts = token.split('.');
-  if (parts.length !== 3) return false;
-  const [expStr, nonce, sig] = parts;
-  const exp = Number(expStr);
-  if (!Number.isFinite(exp) || exp <= Date.now() || !nonce) return false;
-  const payload = `${expStr}.${nonce}`;
-  const expectedSig = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
-  const a = Buffer.from(sig);
-  const b = Buffer.from(expectedSig);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
-}
-
-export function makeAdminCookie(token, secure) {
-  return `${ADMIN_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${ADMIN_MAX_AGE}${secure ? '; Secure' : ''}`;
+export function isAdminPlayer(player) {
+  return Boolean(
+    player &&
+    player.authType === 'google' &&
+    player.emailVerified === true &&
+    isAdminEmail(player.email)
+  );
 }
 
 export function googleConfig() {
@@ -103,9 +79,10 @@ export function makeOAuthStateCookie(state, secure) {
   return `${OAUTH_STATE_COOKIE}=${encodeURIComponent(state)}; Path=/api/auth/google; HttpOnly; SameSite=Lax; Max-Age=600${secure ? '; Secure' : ''}`;
 }
 
-export function buildGoogleAuthUrl(req) {
+export function buildGoogleAuthUrl(req, nextTarget = 'game') {
   const { clientId } = googleConfig();
-  const state = crypto.randomBytes(24).toString('hex');
+  const suffix = nextTarget === 'admin' ? 'admin' : 'game';
+  const state = `${crypto.randomBytes(24).toString('hex')}.${suffix}`;
   const redirectUri = `${requestOrigin(req)}/api/auth/google/callback`;
   const params = new URLSearchParams({
     client_id: clientId,
@@ -163,9 +140,12 @@ export async function exchangeGoogleCode({ code, redirectUri }) {
   }
   const emailHandle = typeof profile.email === 'string' ? profile.email.split('@')[0] : '';
   const defaultName = sanitizeDriverName(profile.given_name || profile.name || emailHandle, 'Driver');
+  const rawVerified = profile.email_verified !== undefined ? profile.email_verified : idPayload?.email_verified;
+  const emailVerified = rawVerified === true || rawVerified === 'true';
   return {
     sub: String(profile.sub),
     email: profile.email || null,
+    emailVerified,
     avatarUrl: profile.picture || null,
     defaultName,
   };

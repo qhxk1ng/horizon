@@ -10,6 +10,7 @@ const CAR_NAMES = {
 
 const state = {
   tab: 'overview',
+  auth: { googleEnabled: false, googleClientId: null },
   overview: null,
   users: { q: '', filter: 'all', offset: 0, limit: 50, total: 0, rows: [] },
   chat: { q: '', authType: 'all', worldId: '', offset: 0, limit: 100, total: 0, rows: [] },
@@ -58,11 +59,11 @@ function authBadge(type) {
 
 async function api(url, opts = {}) {
   const res = await fetch(url, { credentials: 'same-origin', ...opts });
-  if (res.status === 401) {
-    showLogin();
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 || res.status === 403) {
+    showLogin(data.error || 'Admin access requires authorized Google sign-in.');
     throw new Error('Unauthorized');
   }
-  const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
 }
@@ -78,12 +79,16 @@ function showLogin(errMsg = '') {
   } else {
     errEl.classList.add('hidden');
   }
-  setTimeout(() => $('admin-password').focus(), 20);
 }
 
-function showDashboard() {
+function showDashboard(admin = null) {
   $('login-view').classList.add('hidden');
   $('dashboard-view').classList.remove('hidden');
+  const idEl = $('admin-identity');
+  if (admin?.email) {
+    idEl.textContent = `${admin.name || 'admin'} (${admin.email})`;
+    idEl.classList.remove('hidden');
+  }
   refreshAll();
   startPolling();
 }
@@ -239,7 +244,7 @@ function renderUsersTable(rows) {
     <tbody>${rows
       .map(
         (u) => `<tr>
-          <td><b>${esc(u.name)}</b>${u.email ? `<br><span class="muted mono">${esc(u.email)}</span>` : ''}</td>
+          <td><b>${displayName(u)}</b>${u.email ? `<br><span class="muted mono">${esc(u.email)}</span>` : ''}</td>
           <td>${authBadge(u.authType)}</td>
           <td>Lv ${esc(u.level)} · ${Number(u.xp).toLocaleString()} XP</td>
           <td>${Number(u.credits).toLocaleString()} CR</td>
@@ -425,26 +430,80 @@ async function refreshAll() {
 }
 
 // Event wiring
-$('login-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const btn = $('login-btn');
+function setLoginBusy(busy) {
+  const btn = $('google-login-btn');
+  btn.disabled = busy;
+  const span = btn.querySelector('span');
+  if (span) span.textContent = busy ? 'SIGNING IN WITH GOOGLE…' : 'SIGN IN WITH GOOGLE';
+}
+
+function setLoginError(msg = '') {
   const errEl = $('login-error');
-  errEl.classList.add('hidden');
-  btn.disabled = true;
-  try {
-    await api('/api/admin/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password: $('admin-password').value }),
-    });
-    $('admin-password').value = '';
-    showDashboard();
-  } catch (err) {
-    errEl.textContent = err.message || 'Login failed';
+  if (msg) {
+    errEl.textContent = msg;
     errEl.classList.remove('hidden');
-  } finally {
-    btn.disabled = false;
+  } else {
+    errEl.classList.add('hidden');
   }
+}
+
+async function submitAdminGoogleCode(code) {
+  const res = await fetch('/api/admin/google', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+$('google-login-btn').addEventListener('click', () => {
+  if (!state.auth.googleEnabled) {
+    setLoginError('Google sign-in is not configured on this server.');
+    return;
+  }
+  setLoginError('');
+  setLoginBusy(true);
+  const gis = window.google?.accounts?.oauth2;
+  if (gis && state.auth.googleClientId) {
+    try {
+      const client = gis.initCodeClient({
+        client_id: state.auth.googleClientId,
+        scope: 'openid email profile',
+        ux_mode: 'popup',
+        callback: async (resp) => {
+          if (!resp?.code) {
+            setLoginBusy(false);
+            setLoginError('Google sign-in was cancelled.');
+            return;
+          }
+          try {
+            const result = await submitAdminGoogleCode(resp.code);
+            setLoginBusy(false);
+            showDashboard(result.admin);
+          } catch (err) {
+            setLoginBusy(false);
+            setLoginError(err.message || 'Google sign-in failed.');
+          }
+        },
+        error_callback: (err) => {
+          if (err?.type === 'popup_failed_to_open') {
+            location.href = '/api/auth/google?next=/admin/';
+            return;
+          }
+          setLoginBusy(false);
+          setLoginError('Google sign-in cancelled.');
+        },
+      });
+      client.requestCode();
+      return;
+    } catch {
+      // fall back to full redirect OAuth below
+    }
+  }
+  location.href = '/api/auth/google?next=/admin/';
 });
 
 $('logout-btn').addEventListener('click', async () => {
@@ -529,10 +588,25 @@ $('user-modal').addEventListener('click', (e) => {
 
 // Boot
 (async () => {
+  const params = new URLSearchParams(location.search);
+  const authFlag = params.get('auth');
+  if (authFlag) history.replaceState(null, '', '/admin/');
   try {
     const me = await fetch('/api/admin/me', { credentials: 'same-origin' }).then((r) => r.json());
-    if (me.authenticated) showDashboard();
-    else showLogin(me.configured ? '' : 'ADMIN_PASSWORD is not configured on the server.');
+    state.auth = me;
+    if (me.authenticated) {
+      showDashboard(me.admin);
+    } else if (authFlag === 'forbidden') {
+      showLogin('Access denied. Only the authorized admin Google account can sign in.');
+    } else if (authFlag === 'error') {
+      showLogin('Google sign-in failed or was cancelled.');
+    } else if (!me.configured) {
+      showLogin('Google sign-in is not configured on this server.');
+    } else if (me.signedInEmail) {
+      showLogin(`Signed in as ${me.signedInEmail}, which is not authorized for the Admin Portal.`);
+    } else {
+      showLogin();
+    }
   } catch {
     showLogin('Unable to contact server.');
   }

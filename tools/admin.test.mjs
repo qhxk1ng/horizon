@@ -5,9 +5,9 @@ import { createDb } from '../server/db.js';
 import { handleApi } from '../server/api.js';
 import { attachMultiplayer } from '../server/multiplayer.js';
 
-function startTestServer(db) {
+function startTestServer(db, exchangeCode) {
   const server = http.createServer(async (req, res) => {
-    if (await handleApi(req, res, db)) return;
+    if (await handleApi(req, res, db, { exchangeCode })) return;
     res.writeHead(404);
     res.end();
   });
@@ -15,16 +15,36 @@ function startTestServer(db) {
   return { server, mp };
 }
 
-test('admin API enforces auth, tracks live online users, lists/filters players, and searches/moderates chat logs', async (t) => {
-  const prevAdminPass = process.env.ADMIN_PASSWORD;
-  process.env.ADMIN_PASSWORD = 'test-admin-secret-xyz';
+test('admin API allows only authorized Google account, removes password auth, tracks live users, and deletes users', async (t) => {
+  const prevEnv = {
+    GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
+    GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
+    ADMIN_EMAIL: process.env.ADMIN_EMAIL,
+  };
+  process.env.GOOGLE_CLIENT_ID = 'test-client-id';
+  process.env.GOOGLE_CLIENT_SECRET = 'test-client-secret';
+  process.env.ADMIN_EMAIL = 'abrahambennyy@gmail.com';
+  const exchangeCode = async ({ code }) => {
+    if (code === 'code-other') {
+      return { sub: 'sub-other', email: 'other@gmail.com', emailVerified: true, avatarUrl: null, defaultName: 'Other' };
+    }
+    if (code === 'code-unverified') {
+      return { sub: 'sub-unverified', email: 'abrahambennyy@gmail.com', emailVerified: false, avatarUrl: null, defaultName: 'Fake' };
+    }
+    if (code === 'code-admin') {
+      return { sub: 'sub-admin', email: 'abrahambennyy@gmail.com', emailVerified: true, avatarUrl: null, defaultName: 'Abraham' };
+    }
+    throw new Error('Unknown code');
+  };
   const db = createDb('');
   await db.init();
-  const { server } = startTestServer(db);
+  const { server } = startTestServer(db, exchangeCode);
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(async () => {
-    if (prevAdminPass === undefined) delete process.env.ADMIN_PASSWORD;
-    else process.env.ADMIN_PASSWORD = prevAdminPass;
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
     await new Promise((r) => server.close(r));
     await db.close();
   });
@@ -36,22 +56,59 @@ test('admin API enforces auth, tracks live online users, lists/filters players, 
   const unauth = await fetch(`${base}/api/admin/overview`);
   assert.equal(unauth.status, 401);
 
-  // Wrong password rejected
-  const badLogin = await fetch(`${base}/api/admin/login`, {
+  // Password login route has been removed
+  const oldLogin = await fetch(`${base}/api/admin/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password: 'wrong' }),
+    body: JSON.stringify({ password: 'admin' }),
   });
-  assert.equal(badLogin.status, 401);
+  assert.equal(oldLogin.status, 404);
 
-  // Valid admin login issues cookie
-  const okLogin = await fetch(`${base}/api/admin/login`, {
+  // Wrong Google email rejected
+  const otherLogin = await fetch(`${base}/api/admin/google`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password: 'test-admin-secret-xyz' }),
+    body: JSON.stringify({ code: 'code-other' }),
+  });
+  assert.equal(otherLogin.status, 403);
+
+  // Unverified admin email rejected
+  const unverifiedLogin = await fetch(`${base}/api/admin/google`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code: 'code-unverified' }),
+  });
+  assert.equal(unverifiedLogin.status, 403);
+
+  // Regular logged-in non-admin Google user cannot access /api/admin/*
+  const { sessionToken: otherTok } = await db.upsertGooglePlayer({
+    currentPlayer: null,
+    sub: 'sub-regular',
+    email: 'regular@gmail.com',
+    emailVerified: true,
+    avatarUrl: null,
+    defaultName: 'Regular',
+  });
+  const regularForbidden = await fetch(`${base}/api/admin/overview`, {
+    headers: { Cookie: `horizon_session=${encodeURIComponent(otherTok)}` },
+  });
+  assert.equal(regularForbidden.status, 403);
+
+  // Authorized admin Google login issues session cookie and claims admin username
+  const okLogin = await fetch(`${base}/api/admin/google`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code: 'code-admin' }),
   });
   assert.equal(okLogin.status, 200);
+  const okBody = await okLogin.json();
+  assert.equal(okBody.admin.email, 'abrahambennyy@gmail.com');
+  assert.equal(okBody.admin.name, 'admin');
   const adminCookie = okLogin.headers.get('set-cookie').split(';')[0];
+
+  const meAdmin = await fetch(`${base}/api/admin/me`, { headers: { Cookie: adminCookie } }).then((r) => r.json());
+  assert.equal(meAdmin.authenticated, true);
+  assert.equal(meAdmin.admin.name, 'admin');
 
   // Create a guest user and a Google user in DB
   const { player: guestAlpha } = await db.createOrUpdateGuest({ currentPlayer: null, name: 'GuestAlpha', saveData: { version: 1, credits: 52000, level: 3 } });
@@ -78,13 +135,13 @@ test('admin API enforces auth, tracks live online users, lists/filters players, 
   ws.send(JSON.stringify({ t: 'chat', channel: 'all', m: 'Looking for a drift race!' }));
   await new Promise((r) => setTimeout(r, 60));
 
-  // Overview shows 1 online user, 2 total/new users, and 1 chat message
+  // Overview shows 1 online user, 4 total players (regular + admin + guestAlpha + gUser), and 1 chat message
   const ov = await fetch(`${base}/api/admin/overview`, { headers: { Cookie: adminCookie } }).then((r) => r.json());
   assert.equal(ov.onlineCount, 1);
-  assert.equal(ov.totalPlayers, 2);
-  assert.equal(ov.googlePlayers, 1);
+  assert.equal(ov.totalPlayers, 4);
+  assert.equal(ov.googlePlayers, 3);
   assert.equal(ov.guestPlayers, 1);
-  assert.equal(ov.newUsers24h, 2);
+  assert.equal(ov.newUsers24h, 4);
   assert.equal(ov.onlineUsers[0].name, 'GuestAlpha');
   assert.equal(ov.onlineUsers[0].car, 'gt3');
 
@@ -123,5 +180,13 @@ test('admin API enforces auth, tracks live online users, lists/filters players, 
   const delUser = await fetch(`${base}/api/admin/players/${encodeURIComponent(guestAlpha.id)}`, { method: 'DELETE', headers: { Cookie: adminCookie } });
   assert.equal(delUser.status, 200);
   const ovFinal = await fetch(`${base}/api/admin/overview`, { headers: { Cookie: adminCookie } }).then((r) => r.json());
-  assert.equal(ovFinal.totalPlayers, 1);
+  assert.equal(ovFinal.totalPlayers, 3);
+
+  // Admin logout invalidates session
+  const out = await fetch(`${base}/api/admin/logout`, { method: 'POST', headers: { Cookie: adminCookie } });
+  assert.equal(out.status, 200);
+  const meAfterLogout = await fetch(`${base}/api/admin/me`, { headers: { Cookie: adminCookie } }).then((r) => r.json());
+  assert.equal(meAfterLogout.authenticated, false);
+  const ovAfterLogout = await fetch(`${base}/api/admin/overview`, { headers: { Cookie: adminCookie } });
+  assert.equal(ovAfterLogout.status, 401);
 });

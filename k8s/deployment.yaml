@@ -40,6 +40,8 @@ spec:
               value: "8080"
             - name: PUBLIC_ORIGIN
               value: "https://horizon.haadit.com"
+            - name: ADMIN_EMAIL
+              value: "abrahambennyy@gmail.com"
           envFrom:
             - secretRef:
                 name: horizon-secrets
@@ -107,6 +109,8 @@ spec:
               value: "8080"
             - name: PUBLIC_ORIGIN
               value: "https://horizon.haadit.com"
+            - name: ADMIN_EMAIL
+              value: "abrahambennyy@gmail.com"
           envFrom:
             - secretRef:
                 name: horizon-secrets

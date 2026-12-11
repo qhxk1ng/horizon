@@ -119,13 +119,30 @@ test('unique username enforcement prevents duplicates across guest and Google re
   assert.equal(gNew.name, '');
   const gCookie = `horizon_session=${encodeURIComponent(gTok)}`;
 
-  // Attempting to choose an already-taken username fails with 409
+  // Attempting to choose an already-taken or reserved username fails with 409
+  const chkAdmin = await fetch(`${base}/api/auth/check-name?name=admin`).then((r) => r.json());
+  assert.equal(chkAdmin.available, false);
+
+  const guestAdmin = await fetch(`${base}/api/auth/guest`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Admin' }),
+  });
+  assert.equal(guestAdmin.status, 409);
+
   const pickTaken = await fetch(`${base}/api/auth/username`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Cookie: gCookie },
     body: JSON.stringify({ name: 'APEXKING' }),
   });
   assert.equal(pickTaken.status, 409);
+
+  const pickReserved = await fetch(`${base}/api/auth/username`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: gCookie },
+    body: JSON.stringify({ name: 'admin' }),
+  });
+  assert.equal(pickReserved.status, 409);
 
   // Choosing a unique username succeeds and completes registration
   const pickFree = await fetch(`${base}/api/auth/username`, {

@@ -2,7 +2,6 @@
 import {
   SESSION_COOKIE,
   OAUTH_STATE_COOKIE,
-  ADMIN_COOKIE,
   googleConfig,
   parseCookies,
   isSecureRequest,
@@ -12,13 +11,11 @@ import {
   makeOAuthStateCookie,
   buildGoogleAuthUrl,
   exchangeGoogleCode,
-  adminPassword,
-  verifyAdminPassword,
-  makeAdminToken,
-  verifyAdminToken,
-  makeAdminCookie,
+  adminEmail,
+  isAdminEmail,
+  isAdminPlayer,
 } from './auth.js';
-import { getDb, sanitizeDriverName, UsernameTakenError } from './db.js';
+import { getDb, sanitizeDriverName, isReservedUsername, UsernameTakenError } from './db.js';
 
 function sendJson(res, status, data, extraHeaders = {}) {
   const body = JSON.stringify(data);
@@ -43,7 +40,19 @@ async function readJsonBody(req, maxBytes = 256 * 1024) {
   return JSON.parse(text);
 }
 
-export async function handleApi(req, res, db = getDb()) {
+async function completeAdminGoogleSignIn(db, profile) {
+  const { player, sessionToken } = await db.upsertGooglePlayer({
+    currentPlayer: null,
+    ...profile,
+  });
+  let finalPlayer = player;
+  if (finalPlayer?.needsUsername && (await db.isUsernameAvailable('admin', finalPlayer.id, { allowReserved: true }))) {
+    finalPlayer = (await db.setUsername(finalPlayer.id, 'admin', { allowReserved: true })) || finalPlayer;
+  }
+  return { player: finalPlayer, sessionToken };
+}
+
+export async function handleApi(req, res, db = getDb(), { exchangeCode = exchangeGoogleCode } = {}) {
   const url = new URL(req.url, 'http://localhost');
   if (!url.pathname.startsWith('/api/')) return false;
 
@@ -72,11 +81,17 @@ export async function handleApi(req, res, db = getDb()) {
         return true;
       }
       const currentPlayer = await db.getPlayerBySessionToken(sessionToken);
-      const available = await db.isUsernameAvailable(clean, currentPlayer?.id || null);
+      const allowReserved = isAdminPlayer(currentPlayer);
+      const available = await db.isUsernameAvailable(clean, currentPlayer?.id || null, { allowReserved });
+      const reason = available
+        ? ''
+        : !allowReserved && isReservedUsername(clean)
+          ? 'That username is reserved.'
+          : 'That username is already taken.';
       sendJson(res, 200, {
         available,
         normalized: clean,
-        reason: available ? '' : 'That username is already taken.',
+        reason,
       });
       return true;
     }
@@ -93,7 +108,8 @@ export async function handleApi(req, res, db = getDb()) {
         sendJson(res, 400, { error: 'Username must be 2–16 characters.' });
         return true;
       }
-      const player = await db.setUsername(currentPlayer.id, name);
+      const allowReserved = isAdminPlayer(currentPlayer);
+      const player = await db.setUsername(currentPlayer.id, name, { allowReserved });
       sendJson(res, 200, { ok: true, player });
       return true;
     }
@@ -122,7 +138,7 @@ export async function handleApi(req, res, db = getDb()) {
         sendJson(res, 400, { error: 'Missing Google authorization code.' });
         return true;
       }
-      const profile = await exchangeGoogleCode({ code: body.code, redirectUri: 'postmessage' });
+      const profile = await exchangeCode({ code: body.code, redirectUri: 'postmessage' });
       const currentPlayer = await db.getPlayerBySessionToken(sessionToken);
       const { player, sessionToken: nextToken } = await db.upsertGooglePlayer({
         currentPlayer,
@@ -139,7 +155,9 @@ export async function handleApi(req, res, db = getDb()) {
         sendJson(res, 503, { error: 'Google sign-in is not configured.' });
         return true;
       }
-      const { state, url: authUrl } = buildGoogleAuthUrl(req);
+      const nextParam = url.searchParams.get('next') || '';
+      const nextTarget = nextParam === '/admin/' || nextParam === '/admin' ? 'admin' : 'game';
+      const { state, url: authUrl } = buildGoogleAuthUrl(req, nextTarget);
       res.writeHead(302, {
         Location: authUrl,
         'Set-Cookie': makeOAuthStateCookie(state, secure),
@@ -155,9 +173,10 @@ export async function handleApi(req, res, db = getDb()) {
       const state = url.searchParams.get('state');
       const expectedState = cookies[OAUTH_STATE_COOKIE] || '';
       const clearState = clearCookieHeader(OAUTH_STATE_COOKIE, secure);
+      const isAdminFlow = typeof (state || expectedState) === 'string' && String(state || expectedState).endsWith('.admin');
       if (errParam || !code || !state || state !== expectedState) {
         res.writeHead(302, {
-          Location: '/?auth=error',
+          Location: isAdminFlow ? '/admin/?auth=error' : '/?auth=error',
           'Set-Cookie': clearState,
           'Cache-Control': 'no-store',
         });
@@ -165,7 +184,28 @@ export async function handleApi(req, res, db = getDb()) {
         return true;
       }
       const redirectUri = `${requestOrigin(req)}/api/auth/google/callback`;
-      const profile = await exchangeGoogleCode({ code, redirectUri });
+      const profile = await exchangeCode({ code, redirectUri });
+      if (isAdminFlow) {
+        if (!profile.emailVerified || !isAdminEmail(profile.email)) {
+          res.writeHead(302, {
+            Location: '/admin/?auth=forbidden',
+            'Set-Cookie': clearState,
+            'Cache-Control': 'no-store',
+          });
+          res.end();
+          return true;
+        }
+        const { sessionToken: nextToken } = await completeAdminGoogleSignIn(db, profile);
+        const setCookies = [clearState];
+        if (nextToken) setCookies.push(makeSessionCookie(nextToken, secure));
+        res.writeHead(302, {
+          Location: '/admin/',
+          'Set-Cookie': setCookies,
+          'Cache-Control': 'no-store',
+        });
+        res.end();
+        return true;
+      }
       const currentPlayer = await db.getPlayerBySessionToken(sessionToken);
       const { sessionToken: nextToken } = await db.upsertGooglePlayer({
         currentPlayer,
@@ -212,35 +252,79 @@ export async function handleApi(req, res, db = getDb()) {
 
     // ------------------------------------------------------------ Admin API
     if (url.pathname === '/api/admin/me' && req.method === 'GET') {
-      const configured = Boolean(adminPassword());
-      const authenticated = verifyAdminToken(cookies[ADMIN_COOKIE]);
-      sendJson(res, 200, { authenticated, configured });
+      const player = await db.getPlayerBySessionToken(sessionToken);
+      const authenticated = isAdminPlayer(player);
+      const configured = Boolean(adminEmail() && gcfg.enabled);
+      sendJson(res, 200, {
+        authenticated,
+        configured,
+        googleEnabled: gcfg.enabled,
+        googleClientId: gcfg.enabled ? gcfg.clientId : null,
+        admin: authenticated ? { id: player.id, name: player.name, email: player.email, avatarUrl: player.avatarUrl } : null,
+        signedInEmail: player?.authType === 'google' ? player.email : null,
+        signedInType: player ? player.authType : null,
+      });
       return true;
     }
 
-    if (url.pathname === '/api/admin/login' && req.method === 'POST') {
-      if (!adminPassword()) {
-        sendJson(res, 503, { error: 'Admin password is not configured on this server.' });
+    if (url.pathname === '/api/admin/google' && req.method === 'POST') {
+      if (!gcfg.enabled || !adminEmail()) {
+        sendJson(res, 503, { error: 'Google sign-in is not configured on this server.' });
         return true;
       }
       const body = await readJsonBody(req);
-      if (!verifyAdminPassword(body.password)) {
-        sendJson(res, 401, { error: 'Invalid admin password.' });
+      if (!body.code || typeof body.code !== 'string') {
+        sendJson(res, 400, { error: 'Missing Google authorization code.' });
         return true;
       }
-      const token = makeAdminToken();
-      sendJson(res, 200, { ok: true }, { 'Set-Cookie': makeAdminCookie(token, secure) });
+      const profile = await exchangeCode({ code: body.code, redirectUri: 'postmessage' });
+      if (!profile.emailVerified || !isAdminEmail(profile.email)) {
+        sendJson(res, 403, { error: 'Access denied. Only the authorized admin Google account can sign in.' });
+        return true;
+      }
+      const { player, sessionToken: nextToken } = await completeAdminGoogleSignIn(db, profile);
+      const headers = nextToken ? { 'Set-Cookie': makeSessionCookie(nextToken, secure) } : {};
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          admin: { id: player.id, name: player.name, email: player.email, avatarUrl: player.avatarUrl },
+        },
+        headers
+      );
+      return true;
+    }
+
+    if (url.pathname === '/api/admin/login') {
+      sendJson(res, 404, { error: 'API route not found' });
       return true;
     }
 
     if (url.pathname === '/api/admin/logout' && req.method === 'POST') {
-      sendJson(res, 200, { ok: true }, { 'Set-Cookie': clearCookieHeader(ADMIN_COOKIE, secure) });
+      await db.deleteSession(sessionToken);
+      sendJson(
+        res,
+        200,
+        { ok: true },
+        {
+          'Set-Cookie': [
+            clearCookieHeader(SESSION_COOKIE, secure),
+            clearCookieHeader('horizon_admin_session', secure),
+          ],
+        }
+      );
       return true;
     }
 
     if (url.pathname.startsWith('/api/admin/')) {
-      if (!verifyAdminToken(cookies[ADMIN_COOKIE])) {
-        sendJson(res, 401, { error: 'Admin authentication required.' });
+      const adminUser = await db.getPlayerBySessionToken(sessionToken);
+      if (!adminUser) {
+        sendJson(res, 401, { error: 'Google sign-in required.' });
+        return true;
+      }
+      if (!isAdminPlayer(adminUser)) {
+        sendJson(res, 403, { error: 'Access denied. Only the authorized Google admin account can access /admin.' });
         return true;
       }
       if (url.pathname === '/api/admin/overview' && req.method === 'GET') {

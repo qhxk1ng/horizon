@@ -380,3 +380,22 @@ tr:hover td { background: rgba(255, 255, 255, 0.025); }
 .toast.err {
   border-left-color: var(--red);
 }
+.btn.google-btn {
+  margin-top: 18px;
+  background: #ffffff;
+  color: #161822;
+  border-color: rgba(255, 255, 255, 0.9);
+  padding: 12px 16px;
+}
+.btn.google-btn:hover {
+  background: #edf1f8;
+}
+.admin-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(31, 216, 255, 0.12);
+  border: 1px solid rgba(31, 216, 255, 0.3);
+  color: var(--cyan);
+  font-size: 12px;
+  font-weight: 600;
+}
