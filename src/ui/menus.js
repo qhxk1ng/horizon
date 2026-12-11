@@ -643,7 +643,7 @@ export class Menus {
         { class: 'chat-line' },
         h('span', { class: 'chat-tag' }, '[ALL]'),
         ' ',
-        h('b', {}, escapeHtml(m.name) + (m.authType === 'google' ? ' ✓' : '') + ': '),
+        h('b', {}, escapeHtml(m.name) + (m.authType === 'admin' ? ' ★' : m.authType === 'google' ? ' ✓' : '') + ': '),
         escapeHtml(m.m)
       );
     const chatLog = h('div', { class: 'chat-log' }, net.chatLog.slice(-40).map(renderChatLine));

@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Horizon Admin Portal</title>
+    <link rel="stylesheet" href="./admin.css" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' x2='1'%3E%3Cstop offset='0' stop-color='%23ff2d87'/%3E%3Cstop offset='1' stop-color='%23ff8a1f'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='%230b0b12'/%3E%3Cpath d='M10 42 L54 42 L50 48 L6 48Z' fill='url(%23g)'/%3E%3Cpath d='M18 38 A14 14 0 0 1 46 38Z' fill='url(%23g)'/%3E%3C/svg%3E" />
+  </head>
+  <body>
+    <section id="login-view" class="login-screen hidden">
+      <form id="login-form" class="login-card">
+        <div class="kicker">HORIZON COMMAND CENTER</div>
+        <h1>Admin Portal</h1>
+        <p class="muted">Sign in to inspect online drivers, new signups, all player records, and global All-Chat logs.</p>
+        <label class="field">
+          <span>Admin Password</span>
+          <input id="admin-password" type="password" autocomplete="current-password" placeholder="Enter admin password" required />
+        </label>
+        <div id="login-error" class="err-msg hidden"></div>
+        <button id="login-btn" class="btn primary full" type="submit">SIGN IN</button>
+        <div class="login-foot"><a href="/">← Back to Horizon</a></div>
+      </form>
+    </section>
+
+    <div id="dashboard-view" class="app hidden">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-main">HORIZON</span>
+          <span class="brand-tag">ADMIN</span>
+        </div>
+        <nav class="tabs" id="nav-tabs">
+          <button class="tab active" data-tab="overview">Overview</button>
+          <button class="tab" data-tab="online">Online Users <span class="pill" id="pill-online">0</span></button>
+          <button class="tab" data-tab="users">All Users <span class="pill" id="pill-users">0</span></button>
+          <button class="tab" data-tab="chat">All Chat Logs <span class="pill" id="pill-chat">0</span></button>
+        </nav>
+        <div class="top-actions">
+          <label class="auto-toggle">
+            <input id="auto-refresh" type="checkbox" checked />
+            <span>Live 5s</span>
+          </label>
+          <button id="refresh-btn" class="btn small" type="button">Refresh</button>
+          <a class="btn small ghost" href="/" target="_blank" rel="noopener">Open Game ↗</a>
+          <button id="logout-btn" class="btn small danger" type="button">Sign Out</button>
+        </div>
+      </header>
+
+      <main class="main">
+        <section class="stats-grid" id="stats-grid">
+          <article class="stat-card accent-green">
+            <div class="stat-label">Online Right Now</div>
+            <div class="stat-value" id="stat-online">—</div>
+            <div class="stat-sub" id="stat-online-sub">Live WebSocket drivers</div>
+          </article>
+          <article class="stat-card accent-pink">
+            <div class="stat-label">New Users (24h)</div>
+            <div class="stat-value" id="stat-new-24h">—</div>
+            <div class="stat-sub" id="stat-new-7d">— in last 7 days</div>
+          </article>
+          <article class="stat-card accent-cyan">
+            <div class="stat-label">Total Players</div>
+            <div class="stat-value" id="stat-total-users">—</div>
+            <div class="stat-sub" id="stat-auth-split">— Google · — Guest</div>
+          </article>
+          <article class="stat-card accent-orange">
+            <div class="stat-label">All-Chat Messages</div>
+            <div class="stat-value" id="stat-total-chat">—</div>
+            <div class="stat-sub" id="stat-chat-24h">— in last 24h</div>
+          </article>
+        </section>
+
+        <!-- Overview -->
+        <section class="panel-view" id="tab-overview">
+          <div class="two-col">
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Online Drivers</h2>
+                <button class="link-btn" data-jump="online" type="button">View all →</button>
+              </div>
+              <div class="table-wrap" id="overview-online"></div>
+            </div>
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Newest Players</h2>
+                <button class="link-btn" data-jump="users" type="button">Browse all →</button>
+              </div>
+              <div class="table-wrap" id="overview-new"></div>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <h2>Latest All-Chat Messages</h2>
+              <button class="link-btn" data-jump="chat" type="button">Full chat logs →</button>
+            </div>
+            <div class="table-wrap" id="overview-chat"></div>
+          </div>
+        </section>
+
+        <!-- Online Users -->
+        <section class="panel-view hidden" id="tab-online">
+          <div class="panel">
+            <div class="panel-head">
+              <h2>Live Online Drivers Across Worlds &amp; Pods</h2>
+              <span class="muted" id="online-updated"></span>
+            </div>
+            <div class="table-wrap" id="online-table"></div>
+          </div>
+        </section>
+
+        <!-- All & New Users -->
+        <section class="panel-view hidden" id="tab-users">
+          <div class="panel">
+            <div class="panel-head wrap">
+              <h2>Players Directory</h2>
+              <div class="controls">
+                <input id="users-search" class="input" type="search" placeholder="Search driver name or email…" />
+                <select id="users-filter" class="select">
+                  <option value="all">All Users</option>
+                  <option value="new24h">New Users (24h)</option>
+                  <option value="google">Google Accounts</option>
+                  <option value="guest">Guest Accounts</option>
+                </select>
+                <button id="users-export" class="btn small" type="button">Export CSV</button>
+              </div>
+            </div>
+            <div class="table-wrap" id="users-table"></div>
+            <div class="pager" id="users-pager"></div>
+          </div>
+        </section>
+
+        <!-- All Chat Logs -->
+        <section class="panel-view hidden" id="tab-chat">
+          <div class="panel">
+            <div class="panel-head wrap">
+              <h2>Global All-Chat Broadcast</h2>
+            </div>
+            <form id="admin-chat-form" class="broadcast-bar">
+              <input id="admin-chat-msg" class="input" maxlength="160" placeholder="Send a global [HORIZON ADMIN] message to every online driver…" />
+              <button class="btn primary small" type="submit">Send Broadcast</button>
+            </form>
+          </div>
+          <div class="panel">
+            <div class="panel-head wrap">
+              <h2>All Chat Logs</h2>
+              <div class="controls">
+                <input id="chat-search" class="input" type="search" placeholder="Search message or driver…" />
+                <select id="chat-auth-filter" class="select">
+                  <option value="all">All Senders</option>
+                  <option value="google">Google Users</option>
+                  <option value="guest">Guests</option>
+                  <option value="admin">Admin</option>
+                </select>
+                <input id="chat-world-filter" class="input narrow" type="number" min="0" placeholder="World #" />
+                <button id="chat-export" class="btn small" type="button">Export CSV</button>
+              </div>
+            </div>
+            <div class="table-wrap" id="chat-table"></div>
+            <div class="pager" id="chat-pager"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div id="user-modal" class="modal hidden" role="dialog" aria-modal="true">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3 id="modal-title">Player Details</h3>
+          <button id="modal-close" class="btn small" type="button">Close</button>
+        </div>
+        <div id="modal-body"></div>
+      </div>
+    </div>
+
+    <script type="module" src="./admin.js"></script>
+  </body>
+</html>

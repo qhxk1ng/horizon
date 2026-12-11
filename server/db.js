@@ -33,11 +33,40 @@ function toPlayerDto(row) {
   };
 }
 
+function toAdminPlayerSummary(row) {
+  const s = row.save_data && typeof row.save_data === 'object' ? row.save_data : {};
+  const garage = Array.isArray(s.garage) ? s.garage : [];
+  const curIdx = typeof s.current === 'number' ? s.current : 0;
+  const curCar = garage[curIdx]?.id || garage[0]?.id || null;
+  const stats = s.stats && typeof s.stats === 'object' ? s.stats : {};
+  return {
+    id: row.id,
+    authType: row.auth_type,
+    name: row.name,
+    email: row.email || null,
+    avatarUrl: row.avatar_url || null,
+    level: Number(s.level) || 1,
+    xp: Number(s.xp) || 0,
+    credits: typeof s.credits === 'number' ? s.credits : 45000,
+    carsCount: garage.length,
+    currentCar: curCar,
+    garage: garage.map((g) => ({ id: g.id, color: g.paint?.color || null, finish: g.paint?.finish || null })),
+    racesDone: Number(stats.racesDone) || 0,
+    racesWon: Number(stats.racesWon) || 0,
+    distance: Math.round(Number(stats.distance) || 0),
+    topSpeed: Math.round(Number(stats.topSpeed) || 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    lastSeenAt: row.last_seen_at,
+  };
+}
+
 class MemoryStore {
   constructor() {
     this.players = new Map();
     this.byGoogleSub = new Map();
     this.sessions = new Map();
+    this.presence = new Map();
     this.chat = [];
     this.chatSeq = 0;
     this.listeners = new Set();
@@ -156,18 +185,19 @@ class MemoryStore {
   }
 
   async insertChatMessage({ playerId = null, senderName, authType = 'guest', worldId = 1, channel = 'all', message }) {
+    const validAuth = ['google', 'admin'].includes(authType) ? authType : 'guest';
     const entry = {
       id: ++this.chatSeq,
       playerId,
       name: sanitizeDriverName(senderName, 'Driver'),
-      authType: authType === 'google' ? 'google' : 'guest',
+      authType: validAuth,
       world: Number(worldId) || 1,
       channel: channel || 'all',
       m: String(message || '').slice(0, 160),
       ts: Date.now(),
     };
     this.chat.push(entry);
-    if (this.chat.length > MAX_CHAT_HISTORY) this.chat.shift();
+    if (this.chat.length > 1000) this.chat.shift();
     for (const fn of this.listeners) fn(entry);
     return entry;
   }
@@ -179,6 +209,114 @@ class MemoryStore {
   subscribeChat(fn) {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
+  }
+
+  _presenceKey({ podId, worldId, socketId }) {
+    return `${podId}:${worldId}:${socketId}`;
+  }
+
+  async upsertPresence({ podId, socketId, playerId = null, name, authType = 'guest', worldId = 1, car = 'gt', paint = '#ff2d87' }) {
+    const key = this._presenceKey({ podId, worldId, socketId });
+    const prev = this.presence.get(key);
+    const now = new Date().toISOString();
+    this.presence.set(key, {
+      podId,
+      socketId,
+      playerId: playerId || null,
+      name: sanitizeDriverName(name, 'Driver'),
+      authType: ['google', 'admin'].includes(authType) ? authType : 'guest',
+      worldId: Number(worldId) || 1,
+      car: String(car || 'gt'),
+      paint: String(paint || '#ff2d87'),
+      connectedAt: prev?.connectedAt || now,
+      lastSeenAt: now,
+    });
+  }
+
+  async removePresence({ podId, worldId, socketId }) {
+    this.presence.delete(this._presenceKey({ podId, worldId, socketId }));
+  }
+
+  async heartbeatPresence(podId, activePairs) {
+    const valid = new Set(activePairs.map(([w, s]) => `${podId}:${w}:${s}`));
+    const now = new Date().toISOString();
+    for (const [k, v] of this.presence) {
+      if (v.podId !== podId) continue;
+      if (valid.has(k)) v.lastSeenAt = now;
+      else this.presence.delete(k);
+    }
+  }
+
+  async clearPodPresence(podId) {
+    for (const [k, v] of this.presence) {
+      if (v.podId === podId) this.presence.delete(k);
+    }
+  }
+
+  async getAdminOverview() {
+    const now = Date.now();
+    const dayAgo = now - 24 * 3600 * 1000;
+    const weekAgo = now - 7 * 24 * 3600 * 1000;
+    const onlineUsers = [...this.presence.values()]
+      .filter((p) => now - Date.parse(p.lastSeenAt) < 45000)
+      .sort((a, b) => Date.parse(b.connectedAt) - Date.parse(a.connectedAt));
+    const allPlayers = [...this.players.values()].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+    return {
+      onlineCount: onlineUsers.length,
+      totalPlayers: allPlayers.length,
+      googlePlayers: allPlayers.filter((p) => p.auth_type === 'google').length,
+      guestPlayers: allPlayers.filter((p) => p.auth_type === 'guest').length,
+      newUsers24h: allPlayers.filter((p) => Date.parse(p.created_at) >= dayAgo).length,
+      newUsers7d: allPlayers.filter((p) => Date.parse(p.created_at) >= weekAgo).length,
+      totalMessages: this.chat.length,
+      messages24h: this.chat.filter((m) => m.ts >= dayAgo).length,
+      onlineUsers,
+      newUsers: allPlayers.slice(0, 20).map(toAdminPlayerSummary),
+    };
+  }
+
+  async listAdminPlayers({ q = '', filter = 'all', limit = 50, offset = 0 } = {}) {
+    const query = String(q || '').trim().toLowerCase();
+    const dayAgo = Date.now() - 24 * 3600 * 1000;
+    let rows = [...this.players.values()].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+    if (filter === 'google' || filter === 'guest') rows = rows.filter((p) => p.auth_type === filter);
+    else if (filter === 'new24h') rows = rows.filter((p) => Date.parse(p.created_at) >= dayAgo);
+    if (query) {
+      rows = rows.filter((p) => (p.name || '').toLowerCase().includes(query) || (p.email || '').toLowerCase().includes(query));
+    }
+    const total = rows.length;
+    const lim = Math.min(200, Math.max(1, Number(limit) || 50));
+    const off = Math.max(0, Number(offset) || 0);
+    return { total, limit: lim, offset: off, players: rows.slice(off, off + lim).map(toAdminPlayerSummary) };
+  }
+
+  async deletePlayer(playerId) {
+    const row = this.players.get(playerId);
+    if (!row) return false;
+    if (row.google_sub) this.byGoogleSub.delete(row.google_sub);
+    this.players.delete(playerId);
+    for (const [k, s] of this.sessions) if (s.playerId === playerId) this.sessions.delete(k);
+    return true;
+  }
+
+  async listAdminChat({ q = '', authType = 'all', worldId = null, limit = 100, offset = 0 } = {}) {
+    const query = String(q || '').trim().toLowerCase();
+    let rows = [...this.chat].reverse();
+    if (['google', 'guest', 'admin'].includes(authType)) rows = rows.filter((m) => m.authType === authType);
+    if (worldId !== null && worldId !== '' && Number.isFinite(Number(worldId))) rows = rows.filter((m) => m.world === Number(worldId));
+    if (query) rows = rows.filter((m) => (m.name || '').toLowerCase().includes(query) || (m.m || '').toLowerCase().includes(query));
+    const total = rows.length;
+    const lim = Math.min(500, Math.max(1, Number(limit) || 100));
+    const off = Math.max(0, Number(offset) || 0);
+    return { total, limit: lim, offset: off, messages: rows.slice(off, off + lim) };
+  }
+
+  async deleteChatMessage(messageId) {
+    const idNum = Number(messageId);
+    const idx = this.chat.findIndex((m) => m.id === idNum);
+    if (idx < 0) return false;
+    this.chat.splice(idx, 1);
+    return true;
   }
 
   async close() {}
@@ -245,6 +383,20 @@ class PostgresStore {
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
         CREATE INDEX IF NOT EXISTS idx_chat_messages_created ON chat_messages (id DESC);
+        CREATE TABLE IF NOT EXISTS online_presence (
+          pod_id TEXT NOT NULL,
+          world_id INTEGER NOT NULL,
+          socket_id INTEGER NOT NULL,
+          player_id UUID REFERENCES players(id) ON DELETE SET NULL,
+          name TEXT NOT NULL,
+          auth_type TEXT NOT NULL DEFAULT 'guest',
+          car TEXT NOT NULL DEFAULT 'gt',
+          paint TEXT NOT NULL DEFAULT '#ff2d87',
+          connected_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          PRIMARY KEY (pod_id, world_id, socket_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_online_presence_seen ON online_presence (last_seen_at DESC);
       `);
     } finally {
       await client.query('SELECT pg_advisory_unlock(7469102)').catch(() => {});
@@ -390,12 +542,13 @@ class PostgresStore {
   async insertChatMessage({ playerId = null, senderName, authType = 'guest', worldId = 1, channel = 'all', message }) {
     await this.init();
     const cleanName = sanitizeDriverName(senderName, 'Driver');
+    const validAuth = ['google', 'admin'].includes(authType) ? authType : 'guest';
     const cleanMsg = String(message || '').slice(0, 160);
     const res = await this.pool.query(
       `INSERT INTO chat_messages (player_id, sender_name, auth_type, world_id, channel, message)
        VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING id, player_id, sender_name, auth_type, world_id, channel, message, EXTRACT(EPOCH FROM created_at) * 1000 AS ts`,
-      [playerId || null, cleanName, authType === 'google' ? 'google' : 'guest', Number(worldId) || 1, channel || 'all', cleanMsg]
+      [playerId || null, cleanName, validAuth, Number(worldId) || 1, channel || 'all', cleanMsg]
     );
     const row = res.rows[0];
     const entry = {
@@ -441,6 +594,194 @@ class PostgresStore {
       this._startListenLoop();
     }
     return () => this.listeners.delete(fn);
+  }
+
+  async upsertPresence({ podId, socketId, playerId = null, name, authType = 'guest', worldId = 1, car = 'gt', paint = '#ff2d87' }) {
+    await this.init();
+    const validAuth = ['google', 'admin'].includes(authType) ? authType : 'guest';
+    await this.pool.query(
+      `INSERT INTO online_presence (pod_id, world_id, socket_id, player_id, name, auth_type, car, paint, connected_at, last_seen_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
+       ON CONFLICT (pod_id, world_id, socket_id)
+       DO UPDATE SET
+         player_id = EXCLUDED.player_id,
+         name = EXCLUDED.name,
+         auth_type = EXCLUDED.auth_type,
+         car = EXCLUDED.car,
+         paint = EXCLUDED.paint,
+         last_seen_at = NOW()`,
+      [podId, Number(worldId) || 1, Number(socketId) || 0, playerId || null, sanitizeDriverName(name, 'Driver'), validAuth, String(car || 'gt'), String(paint || '#ff2d87')]
+    );
+  }
+
+  async removePresence({ podId, worldId, socketId }) {
+    await this.init();
+    await this.pool.query('DELETE FROM online_presence WHERE pod_id = $1 AND world_id = $2 AND socket_id = $3', [podId, Number(worldId) || 1, Number(socketId) || 0]);
+  }
+
+  async heartbeatPresence(podId, activePairs) {
+    await this.init();
+    if (!activePairs.length) {
+      await this.clearPodPresence(podId);
+      return;
+    }
+    const keys = activePairs.map(([w, s]) => `${Number(w)}:${Number(s)}`);
+    await this.pool.query(
+      `DELETE FROM online_presence
+       WHERE pod_id = $1 AND NOT ((world_id::text || ':' || socket_id::text) = ANY($2::text[]))`,
+      [podId, keys]
+    );
+    await this.pool.query(
+      `UPDATE online_presence
+       SET last_seen_at = NOW()
+       WHERE pod_id = $1 AND (world_id::text || ':' || socket_id::text) = ANY($2::text[])`,
+      [podId, keys]
+    );
+  }
+
+  async clearPodPresence(podId) {
+    await this.init();
+    await this.pool.query('DELETE FROM online_presence WHERE pod_id = $1', [podId]);
+  }
+
+  async getAdminOverview() {
+    await this.init();
+    const [countsRes, onlineRes, newRes] = await Promise.all([
+      this.pool.query(`
+        SELECT
+          (SELECT COUNT(*)::int FROM online_presence WHERE last_seen_at > NOW() - INTERVAL '45 seconds') AS online_count,
+          (SELECT COUNT(*)::int FROM players) AS total_players,
+          (SELECT COUNT(*)::int FROM players WHERE auth_type = 'google') AS google_players,
+          (SELECT COUNT(*)::int FROM players WHERE auth_type = 'guest') AS guest_players,
+          (SELECT COUNT(*)::int FROM players WHERE created_at >= NOW() - INTERVAL '24 hours') AS new_users_24h,
+          (SELECT COUNT(*)::int FROM players WHERE created_at >= NOW() - INTERVAL '7 days') AS new_users_7d,
+          (SELECT COUNT(*)::int FROM chat_messages) AS total_messages,
+          (SELECT COUNT(*)::int FROM chat_messages WHERE created_at >= NOW() - INTERVAL '24 hours') AS messages_24h
+      `),
+      this.pool.query(`
+        SELECT pod_id, world_id, socket_id, player_id, name, auth_type, car, paint, connected_at, last_seen_at
+        FROM online_presence
+        WHERE last_seen_at > NOW() - INTERVAL '45 seconds'
+        ORDER BY connected_at DESC
+      `),
+      this.pool.query(`
+        SELECT * FROM players
+        ORDER BY created_at DESC
+        LIMIT 20
+      `),
+    ]);
+    const c = countsRes.rows[0] || {};
+    return {
+      onlineCount: Number(c.online_count) || 0,
+      totalPlayers: Number(c.total_players) || 0,
+      googlePlayers: Number(c.google_players) || 0,
+      guestPlayers: Number(c.guest_players) || 0,
+      newUsers24h: Number(c.new_users_24h) || 0,
+      newUsers7d: Number(c.new_users_7d) || 0,
+      totalMessages: Number(c.total_messages) || 0,
+      messages24h: Number(c.messages_24h) || 0,
+      onlineUsers: onlineRes.rows.map((r) => ({
+        podId: r.pod_id,
+        worldId: Number(r.world_id),
+        socketId: Number(r.socket_id),
+        playerId: r.player_id || null,
+        name: r.name,
+        authType: r.auth_type,
+        car: r.car,
+        paint: r.paint,
+        connectedAt: r.connected_at,
+        lastSeenAt: r.last_seen_at,
+      })),
+      newUsers: newRes.rows.map(toAdminPlayerSummary),
+    };
+  }
+
+  async listAdminPlayers({ q = '', filter = 'all', limit = 50, offset = 0 } = {}) {
+    await this.init();
+    const where = [];
+    const params = [];
+    if (filter === 'google' || filter === 'guest') {
+      params.push(filter);
+      where.push(`auth_type = $${params.length}`);
+    } else if (filter === 'new24h') {
+      where.push(`created_at >= NOW() - INTERVAL '24 hours'`);
+    }
+    const query = String(q || '').trim();
+    if (query) {
+      params.push(`%${query}%`);
+      where.push(`(name ILIKE $${params.length} OR COALESCE(email, '') ILIKE $${params.length})`);
+    }
+    const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const lim = Math.min(200, Math.max(1, Number(limit) || 50));
+    const off = Math.max(0, Number(offset) || 0);
+    const countRes = await this.pool.query(`SELECT COUNT(*)::int AS total FROM players ${clause}`, params);
+    const rowsRes = await this.pool.query(
+      `SELECT * FROM players ${clause} ORDER BY created_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, lim, off]
+    );
+    return {
+      total: Number(countRes.rows[0]?.total) || 0,
+      limit: lim,
+      offset: off,
+      players: rowsRes.rows.map(toAdminPlayerSummary),
+    };
+  }
+
+  async deletePlayer(playerId) {
+    await this.init();
+    const res = await this.pool.query('DELETE FROM players WHERE id = $1', [playerId]);
+    return res.rowCount > 0;
+  }
+
+  async listAdminChat({ q = '', authType = 'all', worldId = null, limit = 100, offset = 0 } = {}) {
+    await this.init();
+    const where = [];
+    const params = [];
+    if (['google', 'guest', 'admin'].includes(authType)) {
+      params.push(authType);
+      where.push(`auth_type = $${params.length}`);
+    }
+    if (worldId !== null && worldId !== '' && Number.isFinite(Number(worldId))) {
+      params.push(Number(worldId));
+      where.push(`world_id = $${params.length}`);
+    }
+    const query = String(q || '').trim();
+    if (query) {
+      params.push(`%${query}%`);
+      where.push(`(sender_name ILIKE $${params.length} OR message ILIKE $${params.length})`);
+    }
+    const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const lim = Math.min(500, Math.max(1, Number(limit) || 100));
+    const off = Math.max(0, Number(offset) || 0);
+    const countRes = await this.pool.query(`SELECT COUNT(*)::int AS total FROM chat_messages ${clause}`, params);
+    const rowsRes = await this.pool.query(
+      `SELECT id, player_id, sender_name, auth_type, world_id, channel, message, EXTRACT(EPOCH FROM created_at) * 1000 AS ts
+       FROM chat_messages ${clause}
+       ORDER BY id DESC
+       LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, lim, off]
+    );
+    return {
+      total: Number(countRes.rows[0]?.total) || 0,
+      limit: lim,
+      offset: off,
+      messages: rowsRes.rows.map((row) => ({
+        id: Number(row.id),
+        playerId: row.player_id || null,
+        name: row.sender_name,
+        authType: row.auth_type,
+        world: Number(row.world_id),
+        channel: row.channel,
+        m: row.message,
+        ts: Math.round(Number(row.ts)),
+      })),
+    };
+  }
+
+  async deleteChatMessage(messageId) {
+    await this.init();
+    const res = await this.pool.query('DELETE FROM chat_messages WHERE id = $1', [Number(messageId) || 0]);
+    return res.rowCount > 0;
   }
 
   async _startListenLoop() {

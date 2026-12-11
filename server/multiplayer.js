@@ -1,6 +1,7 @@
 // Node transport for the multiplayer worlds (server/hub.js): used by `npm run dev` (attached
 // to Vite's server) and by the production Node server. Cloudflare uses worker/index.js.
 //   ws://host/ws?world=N   (N defaults to 1; a full world sends the client on to N+1)
+import crypto from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { World, worldNumber } from './hub.js';
 import { getDb } from './db.js';
@@ -12,10 +13,21 @@ export function attachMultiplayer(httpServer, { path = '/ws', log = false, build
   const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024, perMessageDeflate: false });
   const worlds = new Map();
   const saved = new Map(); // world settings outlive an empty world while the server runs
+  const podId = process.env.HOSTNAME || crypto.randomUUID();
+  Promise.resolve(db.clearPodPresence(podId)).catch(() => {});
   const unsubscribeChat = db.subscribeChat((entry) => {
     const msg = { t: 'chat', ...entry };
     for (const w of worlds.values()) w.broadcast(msg);
   });
+
+  const heartbeat = setInterval(() => {
+    const active = [];
+    for (const [worldId, w] of worlds) {
+      for (const c of w.clients) active.push([worldId, c.id]);
+    }
+    Promise.resolve(db.heartbeatPresence(podId, active)).catch(() => {});
+  }, 15000);
+  if (heartbeat.unref) heartbeat.unref();
 
   const worldFor = (n) => {
     let w = worlds.get(n);
@@ -42,12 +54,41 @@ export function attachMultiplayer(httpServer, { path = '/ws', log = false, build
           });
         },
         onJoin: async (client) => {
+          Promise.resolve(
+            db.upsertPresence({
+              podId,
+              socketId: client.id,
+              playerId: client.playerId || null,
+              name: client.name,
+              authType: client.authType || 'guest',
+              worldId: n,
+              car: client.car,
+              paint: client.paint,
+            })
+          ).catch(() => {});
           try {
             const messages = await db.getRecentChat(40);
             if (messages.length && !client.gone) {
               client.socket.send(JSON.stringify({ t: 'chat_history', messages }));
             }
           } catch {}
+        },
+        onProfile: (client) => {
+          Promise.resolve(
+            db.upsertPresence({
+              podId,
+              socketId: client.id,
+              playerId: client.playerId || null,
+              name: client.name,
+              authType: client.authType || 'guest',
+              worldId: n,
+              car: client.car,
+              paint: client.paint,
+            })
+          ).catch(() => {});
+        },
+        onLeave: (client) => {
+          Promise.resolve(db.removePresence({ podId, worldId: n, socketId: client.id })).catch(() => {});
         },
         onEmpty: (empty) => worlds.get(n) === empty && worlds.delete(n),
       });
@@ -90,7 +131,9 @@ export function attachMultiplayer(httpServer, { path = '/ws', log = false, build
   });
 
   httpServer.on('close', () => {
+    clearInterval(heartbeat);
     unsubscribeChat();
+    Promise.resolve(db.clearPodPresence(podId)).catch(() => {});
     for (const w of worlds.values()) w.stop();
   });
 

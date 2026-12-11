@@ -2,6 +2,7 @@
 import {
   SESSION_COOKIE,
   OAUTH_STATE_COOKIE,
+  ADMIN_COOKIE,
   googleConfig,
   parseCookies,
   isSecureRequest,
@@ -11,6 +12,11 @@ import {
   makeOAuthStateCookie,
   buildGoogleAuthUrl,
   exchangeGoogleCode,
+  adminPassword,
+  verifyAdminPassword,
+  makeAdminToken,
+  verifyAdminToken,
+  makeAdminCookie,
 } from './auth.js';
 import { getDb, sanitizeDriverName } from './db.js';
 
@@ -168,6 +174,97 @@ export async function handleApi(req, res, db = getDb()) {
       const messages = await db.getRecentChat(40);
       sendJson(res, 200, { messages });
       return true;
+    }
+
+    // ------------------------------------------------------------ Admin API
+    if (url.pathname === '/api/admin/me' && req.method === 'GET') {
+      const configured = Boolean(adminPassword());
+      const authenticated = verifyAdminToken(cookies[ADMIN_COOKIE]);
+      sendJson(res, 200, { authenticated, configured });
+      return true;
+    }
+
+    if (url.pathname === '/api/admin/login' && req.method === 'POST') {
+      if (!adminPassword()) {
+        sendJson(res, 503, { error: 'Admin password is not configured on this server.' });
+        return true;
+      }
+      const body = await readJsonBody(req);
+      if (!verifyAdminPassword(body.password)) {
+        sendJson(res, 401, { error: 'Invalid admin password.' });
+        return true;
+      }
+      const token = makeAdminToken();
+      sendJson(res, 200, { ok: true }, { 'Set-Cookie': makeAdminCookie(token, secure) });
+      return true;
+    }
+
+    if (url.pathname === '/api/admin/logout' && req.method === 'POST') {
+      sendJson(res, 200, { ok: true }, { 'Set-Cookie': clearCookieHeader(ADMIN_COOKIE, secure) });
+      return true;
+    }
+
+    if (url.pathname.startsWith('/api/admin/')) {
+      if (!verifyAdminToken(cookies[ADMIN_COOKIE])) {
+        sendJson(res, 401, { error: 'Admin authentication required.' });
+        return true;
+      }
+      if (url.pathname === '/api/admin/overview' && req.method === 'GET') {
+        const overview = await db.getAdminOverview();
+        sendJson(res, 200, overview);
+        return true;
+      }
+      if (url.pathname === '/api/admin/players' && req.method === 'GET') {
+        const result = await db.listAdminPlayers({
+          q: url.searchParams.get('q') || '',
+          filter: url.searchParams.get('filter') || 'all',
+          limit: url.searchParams.get('limit') || 50,
+          offset: url.searchParams.get('offset') || 0,
+        });
+        sendJson(res, 200, result);
+        return true;
+      }
+      if (url.pathname.startsWith('/api/admin/players/') && req.method === 'DELETE') {
+        const playerId = decodeURIComponent(url.pathname.slice('/api/admin/players/'.length));
+        const ok = await db.deletePlayer(playerId);
+        sendJson(res, ok ? 200 : 404, ok ? { ok: true } : { error: 'Player not found' });
+        return true;
+      }
+      if (url.pathname === '/api/admin/chat' && req.method === 'GET') {
+        const result = await db.listAdminChat({
+          q: url.searchParams.get('q') || '',
+          authType: url.searchParams.get('authType') || 'all',
+          worldId: url.searchParams.get('worldId'),
+          limit: url.searchParams.get('limit') || 100,
+          offset: url.searchParams.get('offset') || 0,
+        });
+        sendJson(res, 200, result);
+        return true;
+      }
+      if (url.pathname === '/api/admin/chat' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const msg = String(body.message ?? '').replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, 160);
+        if (!msg) {
+          sendJson(res, 400, { error: 'Message cannot be empty.' });
+          return true;
+        }
+        const entry = await db.insertChatMessage({
+          playerId: null,
+          senderName: body.senderName ? String(body.senderName).slice(0, 16) : 'HORIZON ADMIN',
+          authType: 'admin',
+          worldId: 0,
+          channel: 'all',
+          message: msg,
+        });
+        sendJson(res, 200, { ok: true, entry });
+        return true;
+      }
+      if (url.pathname.startsWith('/api/admin/chat/') && req.method === 'DELETE') {
+        const msgId = decodeURIComponent(url.pathname.slice('/api/admin/chat/'.length));
+        const ok = await db.deleteChatMessage(msgId);
+        sendJson(res, ok ? 200 : 404, ok ? { ok: true } : { error: 'Chat message not found' });
+        return true;
+      }
     }
 
     sendJson(res, 404, { error: 'API route not found' });

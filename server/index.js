@@ -60,6 +60,9 @@ async function serveFile(req, res, filePath, url) {
     'X-Content-Type-Options': 'nosniff',
     'Cache-Control': filePath.includes(`${sep}assets${sep}`) ? 'public, max-age=31536000, immutable' : 'no-cache',
   };
+  if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) {
+    headers['X-Robots-Tag'] = 'noindex, nofollow';
+  }
   const etag = `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
   headers.ETag = etag;
   if (req.headers['if-none-match'] === etag) {

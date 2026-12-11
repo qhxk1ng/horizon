@@ -885,7 +885,7 @@ export class NetClient {
 
   showChat(name, text, authType = 'guest') {
     const d = document.createElement('div');
-    const badge = authType === 'google' ? '<span class="chat-verified" title="Google account">✓</span>' : '';
+    const badge = authType === 'admin' ? '<span class="chat-verified" title="Admin">★</span>' : authType === 'google' ? '<span class="chat-verified" title="Google account">✓</span>' : '';
     d.innerHTML = `<span class="chat-tag">[ALL]</span> <b>${escapeHtml(name)}${badge}:</b> ${escapeHtml(text)}`;
     this.chatOverlay.appendChild(d);
     while (this.chatOverlay.children.length > 6) this.chatOverlay.firstChild.remove();

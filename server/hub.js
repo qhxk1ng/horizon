@@ -107,7 +107,7 @@ export function worldNumber(v) {
 }
 
 export class World {
-  constructor({ id = 1, build = 'dev', cap = WORLD_CAP, log = false, onEmpty = null, settings = null, onSettings = null, onChat = null, onJoin = null } = {}) {
+  constructor({ id = 1, build = 'dev', cap = WORLD_CAP, log = false, onEmpty = null, settings = null, onSettings = null, onChat = null, onJoin = null, onLeave = null, onProfile = null } = {}) {
     this.id = id;
     this.build = build;
     this.cap = cap;
@@ -117,6 +117,8 @@ export class World {
     this.onSettings = onSettings; // the host may keep them across restarts
     this.onChat = onChat;
     this.onJoin = onJoin;
+    this.onLeave = onLeave;
+    this.onProfile = onProfile;
     this.sockets = new Set(); // every open connection
     this.clients = new Set(); // connections that said hello and joined the world
     this.race = null;
@@ -204,6 +206,7 @@ export class World {
       this.clients.delete(client);
       this.broadcast({ t: 'leave', id: client.id });
       this.retune();
+      this.onLeave?.(client);
       if (this.log) console.log(`[mp] ${client.name} left world ${this.id} (${this.clients.size} players)`);
     }
     if (this.sockets.size === 0) {
@@ -280,6 +283,7 @@ export class World {
         client.car = cleanText(msg.car, 24) || client.car;
         client.paint = /^#[0-9a-fA-F]{6}$/.test(msg.paint) ? msg.paint : client.paint;
         this.broadcast({ t: 'profile', id: client.id, car: client.car, paint: client.paint }, client);
+        this.onProfile?.(client);
         return;
       case 'rcreate':
         return this.raceCreate(client, msg);
