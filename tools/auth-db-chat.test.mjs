@@ -76,6 +76,69 @@ test('guest login, save persistence, and Google account upgrade work with DB sto
   assert.equal(me3.authenticated, false);
 });
 
+test('unique username enforcement prevents duplicates across guest and Google registration', async (t) => {
+  const db = createDb('');
+  await db.init();
+  const { server } = createAppServer(db);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  t.after(async () => {
+    await new Promise((r) => server.close(r));
+    await db.close();
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  // Guest 1 claims "ApexKing"
+  const g1 = await fetch(`${base}/api/auth/guest`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'ApexKing' }),
+  });
+  assert.equal(g1.status, 200);
+
+  // Availability check rejects case-insensitive duplicate
+  const chkTaken = await fetch(`${base}/api/auth/check-name?name=apexking`).then((r) => r.json());
+  assert.equal(chkTaken.available, false);
+
+  // Guest 2 cannot claim "apexking"
+  const g2 = await fetch(`${base}/api/auth/guest`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'apexking' }),
+  });
+  assert.equal(g2.status, 409);
+
+  // New Google player starts with needsUsername = true and blank name
+  const { player: gNew, sessionToken: gTok } = await db.upsertGooglePlayer({
+    currentPlayer: null,
+    sub: 'google-new-99',
+    email: 'apexking@gmail.com',
+    avatarUrl: null,
+    defaultName: 'ApexKing',
+  });
+  assert.equal(gNew.needsUsername, true);
+  assert.equal(gNew.name, '');
+  const gCookie = `horizon_session=${encodeURIComponent(gTok)}`;
+
+  // Attempting to choose an already-taken username fails with 409
+  const pickTaken = await fetch(`${base}/api/auth/username`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: gCookie },
+    body: JSON.stringify({ name: 'APEXKING' }),
+  });
+  assert.equal(pickTaken.status, 409);
+
+  // Choosing a unique username succeeds and completes registration
+  const pickFree = await fetch(`${base}/api/auth/username`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: gCookie },
+    body: JSON.stringify({ name: 'ApexQueen' }),
+  });
+  assert.equal(pickFree.status, 200);
+  const picked = await pickFree.json();
+  assert.equal(picked.player.name, 'ApexQueen');
+  assert.equal(picked.player.needsUsername, false);
+});
+
 test('all-chat broadcasts across worlds and delivers recent history on join', async (t) => {
   const db = createDb('');
   await db.init();

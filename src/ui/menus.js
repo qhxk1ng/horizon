@@ -216,17 +216,48 @@ export class Menus {
     onGoogleRedirect?.();
   }
 
+  attachLiveNameCheck(input, setStatus) {
+    let timer = null;
+    let seq = 0;
+    const run = async () => {
+      const val = input.value.replace(/[^\w .\-]/g, '').trim().slice(0, 16);
+      if (!val) {
+        setStatus('', false);
+        return;
+      }
+      if (val.length < 2) {
+        setStatus('Username must be at least 2 characters.', true);
+        return;
+      }
+      const id = ++seq;
+      try {
+        const res = await fetch(`/api/auth/check-name?name=${encodeURIComponent(val)}`, { credentials: 'same-origin' });
+        if (id !== seq || !res.ok) return;
+        const data = await res.json();
+        if (id !== seq) return;
+        if (data.available) setStatus(`✓ "${data.normalized}" is available`, 'ok');
+        else setStatus(data.reason || 'That username is already taken.', true);
+      } catch {}
+    };
+    input.addEventListener('input', () => {
+      clearTimeout(timer);
+      timer = setTimeout(run, 240);
+    });
+    return run;
+  }
+
   askAuth({ defaultName, googleEnabled, googleClientId, onGuest, onGoogleCode, onGoogleRedirect }) {
-    const input = h('input', { class: 'name-input focusable primary', maxlength: '16', value: defaultName, placeholder: 'Enter driver name…', spellcheck: 'false' });
+    const input = h('input', { class: 'name-input focusable primary', maxlength: '16', value: defaultName, placeholder: 'Enter a unique driver name…', spellcheck: 'false' });
     const status = h('div', { class: 'auth-status' });
     const guestBtn = h('button', { class: 'btn primary focusable' }, 'SIGN IN AS GUEST');
     const googleBtn = googleEnabled
-      ? h('button', { class: 'btn google-btn focusable' }, this.googleIcon(), h('span', {}, 'SIGN UP WITH GOOGLE'))
+      ? h('button', { class: 'btn google-btn focusable' }, this.googleIcon(), h('span', {}, 'SIGN IN WITH GOOGLE'))
       : null;
 
-    const setStatus = (msg, isErr = false) => {
+    const setStatus = (msg, mode = false) => {
       status.textContent = msg || '';
-      status.classList.toggle('err', Boolean(isErr));
+      status.classList.toggle('err', mode === true || mode === 'err');
+      status.classList.toggle('ok', mode === 'ok');
       status.classList.toggle('on', Boolean(msg));
     };
     const setBusy = (busy) => {
@@ -236,10 +267,15 @@ export class Menus {
     };
 
     const submitGuest = async () => {
-      const n = input.value.replace(/[^\w .\-]/g, '').trim().slice(0, 16) || defaultName;
+      const n = input.value.replace(/[^\w .\-]/g, '').trim().slice(0, 16);
+      if (n.length < 2) {
+        setStatus('Please enter a username (2–16 characters).', true);
+        input.focus();
+        return;
+      }
       this.game.input.textFocus = false;
       setBusy(true);
-      setStatus('Signing in as guest…', false);
+      setStatus('Checking username & signing in…', false);
       try {
         await onGuest(n);
       } catch (err) {
@@ -263,6 +299,7 @@ export class Menus {
       });
     }
 
+    this.attachLiveNameCheck(input, setStatus);
     input.addEventListener('keydown', (e) => {
       e.stopPropagation();
       if (e.key === 'Enter') submitGuest();
@@ -278,13 +315,80 @@ export class Menus {
         { class: 'dialog wide' },
         h('div', { class: 'dialog-kicker' }, `WELCOME TO THE ${FESTIVAL_NAME.toUpperCase()}`),
         h('div', { class: 'dialog-title' }, 'Enter the Festival'),
-        h('p', {}, 'Sign in as a guest with your driver name, or sign up with Google to save your garage, credits, and records to your profile.'),
+        h('p', {}, 'Enter a unique driver name to sign in as a guest, or sign in with Google to save your garage, credits, and records to your profile.'),
         input,
         status,
         h('div', { class: 'dialog-actions' }, guestBtn, googleBtn)
       )
     );
     this.mount(el);
+    setTimeout(() => input.focus(), 60);
+  }
+
+  askUsername({ suggestedName = '', email = '', onSubmit }) {
+    const input = h('input', { class: 'name-input focusable primary', maxlength: '16', value: suggestedName, placeholder: 'Choose a unique username…', spellcheck: 'false' });
+    const status = h('div', { class: 'auth-status' });
+    const confirmBtn = h('button', { class: 'btn primary focusable' }, 'CONFIRM USERNAME');
+
+    const setStatus = (msg, mode = false) => {
+      status.textContent = msg || '';
+      status.classList.toggle('err', mode === true || mode === 'err');
+      status.classList.toggle('ok', mode === 'ok');
+      status.classList.toggle('on', Boolean(msg));
+    };
+    const setBusy = (busy) => {
+      confirmBtn.disabled = busy;
+      input.disabled = busy;
+    };
+
+    const submit = async () => {
+      const n = input.value.replace(/[^\w .\-]/g, '').trim().slice(0, 16);
+      if (n.length < 2) {
+        setStatus('Username must be 2–16 characters.', true);
+        input.focus();
+        return;
+      }
+      this.game.input.textFocus = false;
+      setBusy(true);
+      setStatus('Reserving username…', false);
+      try {
+        await onSubmit(n);
+      } catch (err) {
+        setBusy(false);
+        setStatus(err?.message || 'Could not save username.', true);
+        input.focus();
+      }
+    };
+
+    const runCheck = this.attachLiveNameCheck(input, setStatus);
+    confirmBtn.addEventListener('click', submit);
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') submit();
+    });
+    input.addEventListener('focus', () => (this.game.input.textFocus = true));
+    input.addEventListener('blur', () => (this.game.input.textFocus = false));
+
+    const desc = email
+      ? `Signed in as ${email}. Choose a unique username — no two players can share the same username.`
+      : 'Choose a unique username for Horizon — no two players can share the same username.';
+
+    const el = h(
+      'div',
+      { class: 'screen dialog-screen', 'data-noback': '1' },
+      h(
+        'div',
+        { class: 'dialog wide' },
+        h('div', { class: 'dialog-kicker' }, 'COMPLETE YOUR DRIVER PROFILE'),
+        h('div', { class: 'dialog-title' }, 'Choose a Unique Username'),
+        h('p', {}, desc),
+        input,
+        status,
+        h('div', { class: 'dialog-actions' }, confirmBtn)
+      )
+    );
+    this.mount(el);
+    if (suggestedName) runCheck();
     setTimeout(() => input.focus(), 60);
   }
 
@@ -687,8 +791,8 @@ export class Menus {
                   googleEnabled: auth.googleEnabled,
                   googleClientId: auth.googleClientId,
                   onGoogleCode: async (code) => {
-                    await game.signInGoogleCode(code, false);
-                    this.openPause('online');
+                    const p = await game.signInGoogleCode(code, false);
+                    if (!p?.needsUsername) this.openPause('online');
                   },
                   onGoogleRedirect: () => {
                     game.save.write(true);
@@ -703,7 +807,7 @@ export class Menus {
               },
             },
             this.googleIcon(),
-            h('span', {}, 'SIGN UP WITH GOOGLE')
+            h('span', {}, 'SIGN IN WITH GOOGLE')
           )
         : null;
     const signOutBtn = h(

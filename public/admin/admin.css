@@ -354,3 +354,29 @@ tr:hover td { background: rgba(255, 255, 255, 0.025); }
   border-radius: 8px;
   font-size: 12px;
 }
+.modal-card.confirm-card {
+  width: min(420px, 100%);
+}
+.modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 18px;
+}
+.toast {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  z-index: 60;
+  padding: 11px 16px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--green);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+}
+.toast.err {
+  border-left-color: var(--red);
+}

@@ -54,8 +54,8 @@ test('admin API enforces auth, tracks live online users, lists/filters players, 
   const adminCookie = okLogin.headers.get('set-cookie').split(';')[0];
 
   // Create a guest user and a Google user in DB
-  await db.createOrUpdateGuest({ currentPlayer: null, name: 'GuestAlpha', saveData: { version: 1, credits: 52000, level: 3 } });
-  await db.upsertGooglePlayer({
+  const { player: guestAlpha } = await db.createOrUpdateGuest({ currentPlayer: null, name: 'GuestAlpha', saveData: { version: 1, credits: 52000, level: 3 } });
+  const { player: gUser } = await db.upsertGooglePlayer({
     currentPlayer: null,
     sub: 'g-sub-admin-test',
     email: 'google@horizon.haadit.com',
@@ -63,6 +63,7 @@ test('admin API enforces auth, tracks live online users, lists/filters players, 
     defaultName: 'GooglePro',
     saveData: { version: 1, credits: 150000, level: 9 },
   });
+  await db.setUsername(gUser.id, 'GooglePro');
 
   // Connect live WebSocket player
   const ws = await new Promise((resolve, reject) => {
@@ -117,4 +118,10 @@ test('admin API enforces auth, tracks live online users, lists/filters players, 
   await new Promise((r) => setTimeout(r, 60));
   const ovAfter = await fetch(`${base}/api/admin/overview`, { headers: { Cookie: adminCookie } }).then((r) => r.json());
   assert.equal(ovAfter.onlineCount, 0);
+
+  // Admin deletes user
+  const delUser = await fetch(`${base}/api/admin/players/${encodeURIComponent(guestAlpha.id)}`, { method: 'DELETE', headers: { Cookie: adminCookie } });
+  assert.equal(delUser.status, 200);
+  const ovFinal = await fetch(`${base}/api/admin/overview`, { headers: { Cookie: adminCookie } }).then((r) => r.json());
+  assert.equal(ovFinal.totalPlayers, 1);
 });

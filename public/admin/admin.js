@@ -112,22 +112,81 @@ function switchTab(tab) {
   refreshActiveTab();
 }
 
+function displayName(u) {
+  return u?.name ? esc(u.name) : '<span class="muted">(pending username)</span>';
+}
+
+function showToast(msg, isErr = false) {
+  const el = $('admin-toast');
+  el.textContent = msg;
+  el.classList.toggle('err', isErr);
+  el.classList.remove('hidden');
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => el.classList.add('hidden'), 3200);
+}
+
+function askConfirm(title, text, okLabel = 'Delete') {
+  return new Promise((resolve) => {
+    $('confirm-title').textContent = title;
+    $('confirm-text').textContent = text;
+    const okBtn = $('confirm-ok');
+    const cancelBtn = $('confirm-cancel');
+    okBtn.textContent = okLabel;
+    const modal = $('confirm-modal');
+    modal.classList.remove('hidden');
+    const finish = (val) => {
+      modal.classList.add('hidden');
+      okBtn.onclick = null;
+      cancelBtn.onclick = null;
+      modal.onclick = null;
+      resolve(val);
+    };
+    okBtn.onclick = () => finish(true);
+    cancelBtn.onclick = () => finish(false);
+    modal.onclick = (e) => {
+      if (e.target === modal) finish(false);
+    };
+  });
+}
+
+function wireDeleteButtons(container) {
+  for (const btn of container.querySelectorAll('[data-del-user]')) {
+    btn.onclick = async () => {
+      const id = btn.dataset.delUser;
+      const name = btn.dataset.delName || 'this user';
+      const yes = await askConfirm('Delete User', `Permanently delete "${name}" and all their sessions & saved progress?`, 'Delete User');
+      if (!yes) return;
+      btn.disabled = true;
+      try {
+        await api(`/api/admin/players/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        $('user-modal').classList.add('hidden');
+        showToast(`Deleted user "${name}"`);
+        await refreshAll();
+      } catch (err) {
+        btn.disabled = false;
+        showToast(err.message || 'Failed to delete user', true);
+      }
+    };
+  }
+}
+
 function renderOnlineTable(users, compact = false) {
   if (!users.length) return '<p class="muted">No drivers currently connected.</p>';
   const rows = (compact ? users.slice(0, 10) : users)
     .map(
       (u) => `<tr>
-        <td><b>${esc(u.name)}</b></td>
+        <td><b>${displayName(u)}</b></td>
         <td>${authBadge(u.authType)}</td>
         <td>World ${esc(u.worldId)}</td>
         <td><span class="swatch" style="background:${safeColor(u.paint)}"></span>${esc(CAR_NAMES[u.car] || u.car)}</td>
         ${compact ? '' : `<td class="mono">${esc(u.podId)}</td>`}
         <td title="${esc(fmtTime(u.connectedAt))}">${esc(fmtAgo(u.connectedAt))}</td>
+        <td>${u.playerId ? `<button class="btn small danger" data-del-user="${esc(u.playerId)}" data-del-name="${esc(u.name || 'Driver')}" type="button">Delete</button>` : '<span class="muted">—</span>'}</td>
       </tr>`
     )
     .join('');
   return `<table>
-    <thead><tr><th>Driver</th><th>Account</th><th>World</th><th>Car</th>${compact ? '' : '<th>Pod</th>'}<th>Connected</th></tr></thead>
+    <thead><tr><th>Driver</th><th>Account</th><th>World</th><th>Car</th>${compact ? '' : '<th>Pod</th>'}<th>Connected</th><th>Action</th></tr></thead>
     <tbody>${rows}</tbody>
   </table>`;
 }
@@ -138,16 +197,17 @@ function renderNewUsersTable(users) {
     .slice(0, 10)
     .map(
       (u) => `<tr>
-        <td><b>${esc(u.name)}</b>${u.email ? `<br><span class="muted mono">${esc(u.email)}</span>` : ''}</td>
+        <td><b>${displayName(u)}</b>${u.email ? `<br><span class="muted mono">${esc(u.email)}</span>` : ''}</td>
         <td>${authBadge(u.authType)}</td>
         <td>Lv ${esc(u.level)}</td>
         <td>${Number(u.credits).toLocaleString()} CR</td>
         <td title="${esc(fmtTime(u.createdAt))}">${esc(fmtAgo(u.createdAt))}</td>
+        <td><button class="btn small danger" data-del-user="${esc(u.id)}" data-del-name="${esc(u.name || u.email || u.id)}" type="button">Delete</button></td>
       </tr>`
     )
     .join('');
   return `<table>
-    <thead><tr><th>Driver</th><th>Auth</th><th>Level</th><th>Credits</th><th>Joined</th></tr></thead>
+    <thead><tr><th>Driver</th><th>Auth</th><th>Level</th><th>Credits</th><th>Joined</th><th>Action</th></tr></thead>
     <tbody>${rows}</tbody>
   </table>`;
 }
@@ -265,6 +325,9 @@ async function loadOverview() {
   $('overview-chat').innerHTML = renderOverviewChat(latestChat.messages || []);
   $('online-table').innerHTML = renderOnlineTable(ov.onlineUsers, false);
   $('online-updated').textContent = `Updated ${new Date().toLocaleTimeString()}`;
+  wireDeleteButtons($('overview-online'));
+  wireDeleteButtons($('overview-new'));
+  wireDeleteButtons($('online-table'));
 }
 
 async function loadUsers() {
@@ -290,13 +353,7 @@ async function loadUsers() {
       if (u) openUserModal(u);
     };
   }
-  for (const btn of wrap.querySelectorAll('[data-del-user]')) {
-    btn.onclick = async () => {
-      if (!confirm(`Delete player "${btn.dataset.delName}" permanently?`)) return;
-      await api(`/api/admin/players/${encodeURIComponent(btn.dataset.delUser)}`, { method: 'DELETE' });
-      refreshAll();
-    };
-  }
+  wireDeleteButtons(wrap);
 }
 
 async function loadChat() {
@@ -325,7 +382,7 @@ async function loadChat() {
 }
 
 function openUserModal(u) {
-  $('modal-title').textContent = `${u.name} (${u.authType.toUpperCase()})`;
+  $('modal-title').textContent = `${u.name || '(pending username)'} (${u.authType.toUpperCase()})`;
   const garageHtml = u.garage.length
     ? u.garage.map((g) => `<div class="garage-chip"><span class="swatch" style="background:${safeColor(g.color)}"></span>${esc(CAR_NAMES[g.id] || g.id)}</div>`).join('')
     : '<span class="muted">Default garage</span>';
@@ -343,6 +400,9 @@ function openUserModal(u) {
     <div class="stat-label" style="margin-bottom:8px;">Garage (${u.garage.length} cars)</div>
     <div class="garage-list">${garageHtml}</div>
   `;
+  const foot = $('modal-foot');
+  foot.innerHTML = `<button class="btn small danger" data-del-user="${esc(u.id)}" data-del-name="${esc(u.name || u.email || u.id)}" type="button">Delete User</button>`;
+  wireDeleteButtons(foot);
   $('user-modal').classList.remove('hidden');
 }
 

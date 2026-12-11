@@ -170,8 +170,24 @@
           <button id="modal-close" class="btn small" type="button">Close</button>
         </div>
         <div id="modal-body"></div>
+        <div class="modal-foot" id="modal-foot"></div>
       </div>
     </div>
+
+    <div id="confirm-modal" class="modal hidden" role="dialog" aria-modal="true">
+      <div class="modal-card confirm-card">
+        <div class="modal-head">
+          <h3 id="confirm-title">Confirm Action</h3>
+        </div>
+        <p id="confirm-text" class="muted"></p>
+        <div class="modal-foot">
+          <button id="confirm-cancel" class="btn small" type="button">Cancel</button>
+          <button id="confirm-ok" class="btn small danger" type="button">Delete</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="admin-toast" class="toast hidden"></div>
 
     <script type="module" src="./admin.js"></script>
   </body>

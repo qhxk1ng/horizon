@@ -253,7 +253,8 @@ export class Game {
       history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
     }
     if (this.params.has('play') || EMBED || (authParam === 'google' && this.auth.authenticated)) {
-      this.enterFreeRoam(this.save.data.firstRun);
+      if (this.auth.player?.needsUsername) this.promptUsername(true);
+      else this.enterFreeRoam(this.save.data.firstRun);
     } else {
       this.showTitle();
       if (authParam === 'error') {
@@ -458,8 +459,29 @@ export class Game {
       }
     }
     this.save.write(true);
-    if (this.settings.online) this.net.rename(this.save.data.name);
-    if (enterGame) this.enterFreeRoam(this.save.data.firstRun);
+    if (!player.needsUsername && this.settings.online) this.net.rename(this.save.data.name);
+    if (enterGame && !player.needsUsername) this.enterFreeRoam(this.save.data.firstRun);
+  }
+
+  promptUsername(enterGame = true) {
+    this.state = 'naming';
+    const p = this.auth.player;
+    this.menus.askUsername({
+      suggestedName: p?.suggestedName || this.save.data.name || '',
+      email: p?.email || '',
+      onSubmit: async (name) => {
+        const res = await fetch('/api/auth/username', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.player) throw new Error(data.error || 'Could not save username.');
+        this.applyAuthenticatedPlayer(data.player, enterGame);
+        return data.player;
+      },
+    });
   }
 
   async signInGuest(name) {
@@ -485,6 +507,7 @@ export class Game {
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.player) throw new Error(data.error || 'Google sign-in failed.');
     this.applyAuthenticatedPlayer(data.player, enterGame);
+    if (data.player.needsUsername) this.promptUsername(enterGame);
     return data.player;
   }
 
@@ -540,6 +563,8 @@ export class Game {
           location.href = '/api/auth/google';
         },
       });
+    } else if (this.auth.player?.needsUsername) {
+      this.promptUsername(true);
     } else {
       if (!this.save.data.name && this.auth.player?.name) {
         this.save.data.name = this.auth.player.name;

@@ -18,7 +18,7 @@ import {
   verifyAdminToken,
   makeAdminCookie,
 } from './auth.js';
-import { getDb, sanitizeDriverName } from './db.js';
+import { getDb, sanitizeDriverName, UsernameTakenError } from './db.js';
 
 function sendJson(res, status, data, extraHeaders = {}) {
   const body = JSON.stringify(data);
@@ -64,11 +64,45 @@ export async function handleApi(req, res, db = getDb()) {
       return true;
     }
 
+    if (url.pathname === '/api/auth/check-name' && req.method === 'GET') {
+      const rawName = url.searchParams.get('name') || '';
+      const clean = sanitizeDriverName(rawName, '');
+      if (clean.length < 2) {
+        sendJson(res, 200, { available: false, normalized: clean, reason: 'Username must be at least 2 characters.' });
+        return true;
+      }
+      const currentPlayer = await db.getPlayerBySessionToken(sessionToken);
+      const available = await db.isUsernameAvailable(clean, currentPlayer?.id || null);
+      sendJson(res, 200, {
+        available,
+        normalized: clean,
+        reason: available ? '' : 'That username is already taken.',
+      });
+      return true;
+    }
+
+    if (url.pathname === '/api/auth/username' && req.method === 'POST') {
+      const currentPlayer = await db.getPlayerBySessionToken(sessionToken);
+      if (!currentPlayer) {
+        sendJson(res, 401, { error: 'Not authenticated.' });
+        return true;
+      }
+      const body = await readJsonBody(req);
+      const name = sanitizeDriverName(body.name, '');
+      if (name.length < 2) {
+        sendJson(res, 400, { error: 'Username must be 2–16 characters.' });
+        return true;
+      }
+      const player = await db.setUsername(currentPlayer.id, name);
+      sendJson(res, 200, { ok: true, player });
+      return true;
+    }
+
     if (url.pathname === '/api/auth/guest' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const name = sanitizeDriverName(body.name, '');
-      if (!name) {
-        sendJson(res, 400, { error: 'Please enter a driver name.' });
+      if (name.length < 2) {
+        sendJson(res, 400, { error: 'Please enter a username (2–16 characters).' });
         return true;
       }
       const currentPlayer = await db.getPlayerBySessionToken(sessionToken);
@@ -270,6 +304,10 @@ export async function handleApi(req, res, db = getDb()) {
     sendJson(res, 404, { error: 'API route not found' });
     return true;
   } catch (err) {
+    if (err instanceof UsernameTakenError || err?.status === 409) {
+      if (!res.headersSent) sendJson(res, 409, { error: err.message });
+      return true;
+    }
     console.error('[api]', err);
     if (!res.headersSent) sendJson(res, 500, { error: err.message || 'Internal error' });
     return true;

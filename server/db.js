@@ -8,6 +8,13 @@ const CHAT_CHANNEL = 'horizon_chat';
 const MAX_CHAT_HISTORY = 50;
 const SESSION_DAYS = 30;
 
+export class UsernameTakenError extends Error {
+  constructor(message = 'That username is already taken. Please choose another.') {
+    super(message);
+    this.status = 409;
+  }
+}
+
 export function sanitizeDriverName(raw, fallback = 'Driver') {
   const clean = String(raw ?? '')
     .replace(/[^\w .\-]/g, '')
@@ -23,10 +30,13 @@ function hashToken(token) {
 
 function toPlayerDto(row) {
   if (!row) return null;
+  const emailHandle = typeof row.email === 'string' ? sanitizeDriverName(row.email.split('@')[0], '') : '';
   return {
     id: row.id,
     authType: row.auth_type,
     name: row.name,
+    needsUsername: Boolean(row.needs_username),
+    suggestedName: row.needs_username ? emailHandle : '',
     email: row.email || null,
     avatarUrl: row.avatar_url || null,
     saveData: row.save_data || null,
@@ -97,12 +107,29 @@ class MemoryStore {
     if (token) this.sessions.delete(hashToken(token));
   }
 
+  async isUsernameAvailable(name, excludePlayerId = null) {
+    const clean = sanitizeDriverName(name, '');
+    if (!clean || clean.length < 2) return false;
+    const lower = clean.toLowerCase();
+    for (const row of this.players.values()) {
+      if (excludePlayerId && row.id === excludePlayerId) continue;
+      if (row.name && row.name.toLowerCase() === lower) return false;
+    }
+    return true;
+  }
+
   async createOrUpdateGuest({ currentPlayer, name, saveData }) {
-    const cleanName = sanitizeDriverName(name, 'Driver');
+    const cleanName = sanitizeDriverName(name, '');
+    if (cleanName.length < 2) throw new Error('Username must be at least 2 characters.');
+    const excludeId = currentPlayer && currentPlayer.authType === 'guest' ? currentPlayer.id : null;
+    if (!(await this.isUsernameAvailable(cleanName, excludeId))) {
+      throw new UsernameTakenError();
+    }
     if (currentPlayer && currentPlayer.authType === 'guest') {
       const existing = this.players.get(currentPlayer.id);
       if (existing) {
         existing.name = cleanName;
+        existing.needs_username = false;
         if (saveData && typeof saveData === 'object') existing.save_data = { ...saveData, name: cleanName };
         existing.updated_at = new Date().toISOString();
         existing.last_seen_at = existing.updated_at;
@@ -118,6 +145,7 @@ class MemoryStore {
       email: null,
       avatar_url: null,
       name: cleanName,
+      needs_username: false,
       save_data: saveData && typeof saveData === 'object' ? { ...saveData, name: cleanName } : null,
       created_at: now,
       updated_at: now,
@@ -129,7 +157,7 @@ class MemoryStore {
   }
 
   async upsertGooglePlayer({ currentPlayer, sub, email, avatarUrl, defaultName, saveData }) {
-    const cleanDefault = sanitizeDriverName(defaultName, 'Driver');
+    const cleanDefault = sanitizeDriverName(defaultName, '');
     const existingId = this.byGoogleSub.get(sub);
     if (existingId && this.players.has(existingId)) {
       const row = this.players.get(existingId);
@@ -139,7 +167,9 @@ class MemoryStore {
       row.last_seen_at = new Date().toISOString();
       row.updated_at = row.last_seen_at;
       const sessionToken = await this.createSession(row.id);
-      return { player: toPlayerDto(row), sessionToken };
+      const dto = toPlayerDto(row);
+      if (dto.needsUsername && cleanDefault) dto.suggestedName = cleanDefault;
+      return { player: dto, sessionToken };
     }
     if (currentPlayer && currentPlayer.authType === 'guest' && this.players.has(currentPlayer.id)) {
       const row = this.players.get(currentPlayer.id);
@@ -147,12 +177,14 @@ class MemoryStore {
       row.google_sub = sub;
       row.email = email || null;
       row.avatar_url = avatarUrl || null;
-      if (!row.name) row.name = cleanDefault;
+      row.needs_username = !row.name;
       if (!row.save_data && saveData && typeof saveData === 'object') row.save_data = saveData;
       row.updated_at = new Date().toISOString();
       row.last_seen_at = row.updated_at;
       this.byGoogleSub.set(sub, row.id);
-      return { player: toPlayerDto(row), sessionToken: null };
+      const dto = toPlayerDto(row);
+      if (dto.needsUsername && cleanDefault) dto.suggestedName = cleanDefault;
+      return { player: dto, sessionToken: null };
     }
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
@@ -162,8 +194,9 @@ class MemoryStore {
       google_sub: sub,
       email: email || null,
       avatar_url: avatarUrl || null,
-      name: cleanDefault,
-      save_data: saveData && typeof saveData === 'object' ? { ...saveData, name: cleanDefault } : null,
+      name: '',
+      needs_username: true,
+      save_data: saveData && typeof saveData === 'object' ? { ...saveData, name: '' } : null,
       created_at: now,
       updated_at: now,
       last_seen_at: now,
@@ -171,14 +204,31 @@ class MemoryStore {
     this.players.set(id, row);
     this.byGoogleSub.set(sub, id);
     const sessionToken = await this.createSession(id);
-    return { player: toPlayerDto(row), sessionToken };
+    const dto = toPlayerDto(row);
+    if (cleanDefault) dto.suggestedName = cleanDefault;
+    return { player: dto, sessionToken };
   }
 
-  async updatePlayerSave(playerId, { name, saveData }) {
+  async setUsername(playerId, name) {
+    const cleanName = sanitizeDriverName(name, '');
+    if (cleanName.length < 2) throw new Error('Username must be at least 2 characters.');
     const row = this.players.get(playerId);
     if (!row) return null;
-    if (name) row.name = sanitizeDriverName(name, row.name);
-    if (saveData && typeof saveData === 'object') row.save_data = saveData;
+    if (!(await this.isUsernameAvailable(cleanName, playerId))) {
+      throw new UsernameTakenError();
+    }
+    row.name = cleanName;
+    row.needs_username = false;
+    if (row.save_data && typeof row.save_data === 'object') row.save_data = { ...row.save_data, name: cleanName };
+    row.updated_at = new Date().toISOString();
+    row.last_seen_at = row.updated_at;
+    return toPlayerDto(row);
+  }
+
+  async updatePlayerSave(playerId, { saveData }) {
+    const row = this.players.get(playerId);
+    if (!row) return null;
+    if (saveData && typeof saveData === 'object') row.save_data = { ...saveData, name: row.name || saveData.name || '' };
     row.updated_at = new Date().toISOString();
     row.last_seen_at = row.updated_at;
     return toPlayerDto(row);
@@ -296,6 +346,7 @@ class MemoryStore {
     if (row.google_sub) this.byGoogleSub.delete(row.google_sub);
     this.players.delete(playerId);
     for (const [k, s] of this.sessions) if (s.playerId === playerId) this.sessions.delete(k);
+    for (const [k, p] of this.presence) if (p.playerId === playerId) this.presence.delete(k);
     return true;
   }
 
@@ -359,12 +410,24 @@ class PostgresStore {
           email TEXT,
           avatar_url TEXT,
           name TEXT NOT NULL,
+          needs_username BOOLEAN NOT NULL DEFAULT FALSE,
           save_data JSONB,
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+        ALTER TABLE players ADD COLUMN IF NOT EXISTS needs_username BOOLEAN NOT NULL DEFAULT FALSE;
         CREATE INDEX IF NOT EXISTS idx_players_google_sub ON players (google_sub) WHERE google_sub IS NOT NULL;
+        WITH dupes AS (
+          SELECT id, name, ROW_NUMBER() OVER (PARTITION BY LOWER(name) ORDER BY created_at ASC, id ASC) AS rn
+          FROM players
+          WHERE name <> ''
+        )
+        UPDATE players p
+        SET name = LEFT(dupes.name, GREATEST(1, 16 - LENGTH(dupes.rn::text))) || dupes.rn::text
+        FROM dupes
+        WHERE p.id = dupes.id AND dupes.rn > 1;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_players_name_lower ON players (LOWER(name)) WHERE name <> '';
         CREATE TABLE IF NOT EXISTS player_sessions (
           token_hash TEXT PRIMARY KEY,
           player_id UUID NOT NULL REFERENCES players(id) ON DELETE CASCADE,
@@ -437,37 +500,55 @@ class PostgresStore {
     await this.pool.query('DELETE FROM player_sessions WHERE token_hash = $1', [hashToken(token)]);
   }
 
+  async isUsernameAvailable(name, excludePlayerId = null) {
+    await this.init();
+    const clean = sanitizeDriverName(name, '');
+    if (!clean || clean.length < 2) return false;
+    const res = await this.pool.query(
+      `SELECT 1 FROM players WHERE LOWER(name) = LOWER($1) AND ($2::uuid IS NULL OR id <> $2::uuid) LIMIT 1`,
+      [clean, excludePlayerId || null]
+    );
+    return res.rowCount === 0;
+  }
+
   async createOrUpdateGuest({ currentPlayer, name, saveData }) {
     await this.init();
-    const cleanName = sanitizeDriverName(name, 'Driver');
+    const cleanName = sanitizeDriverName(name, '');
+    if (cleanName.length < 2) throw new Error('Username must be at least 2 characters.');
     const nextSave = saveData && typeof saveData === 'object' ? { ...saveData, name: cleanName } : null;
-    if (currentPlayer && currentPlayer.authType === 'guest') {
+    try {
+      if (currentPlayer && currentPlayer.authType === 'guest') {
+        const res = await this.pool.query(
+          `UPDATE players
+           SET name = $2,
+               needs_username = FALSE,
+               save_data = COALESCE($3::jsonb, save_data),
+               updated_at = NOW(),
+               last_seen_at = NOW()
+           WHERE id = $1
+           RETURNING *`,
+          [currentPlayer.id, cleanName, nextSave ? JSON.stringify(nextSave) : null]
+        );
+        if (res.rows[0]) return { player: toPlayerDto(res.rows[0]), sessionToken: null };
+      }
+      const id = crypto.randomUUID();
       const res = await this.pool.query(
-        `UPDATE players
-         SET name = $2,
-             save_data = COALESCE($3::jsonb, save_data),
-             updated_at = NOW(),
-             last_seen_at = NOW()
-         WHERE id = $1
+        `INSERT INTO players (id, auth_type, name, needs_username, save_data)
+         VALUES ($1, 'guest', $2, FALSE, $3::jsonb)
          RETURNING *`,
-        [currentPlayer.id, cleanName, nextSave ? JSON.stringify(nextSave) : null]
+        [id, cleanName, nextSave ? JSON.stringify(nextSave) : null]
       );
-      if (res.rows[0]) return { player: toPlayerDto(res.rows[0]), sessionToken: null };
+      const sessionToken = await this.createSession(id);
+      return { player: toPlayerDto(res.rows[0]), sessionToken };
+    } catch (err) {
+      if (err?.code === '23505') throw new UsernameTakenError();
+      throw err;
     }
-    const id = crypto.randomUUID();
-    const res = await this.pool.query(
-      `INSERT INTO players (id, auth_type, name, save_data)
-       VALUES ($1, 'guest', $2, $3::jsonb)
-       RETURNING *`,
-      [id, cleanName, nextSave ? JSON.stringify(nextSave) : null]
-    );
-    const sessionToken = await this.createSession(id);
-    return { player: toPlayerDto(res.rows[0]), sessionToken };
   }
 
   async upsertGooglePlayer({ currentPlayer, sub, email, avatarUrl, defaultName, saveData }) {
     await this.init();
-    const cleanDefault = sanitizeDriverName(defaultName, 'Driver');
+    const cleanDefault = sanitizeDriverName(defaultName, '');
     const existing = await this.pool.query('SELECT * FROM players WHERE google_sub = $1', [sub]);
     if (existing.rows[0]) {
       const row = existing.rows[0];
@@ -483,7 +564,9 @@ class PostgresStore {
         [row.id, email || null, avatarUrl || null, saveData && typeof saveData === 'object' ? JSON.stringify(saveData) : null]
       );
       const sessionToken = await this.createSession(row.id);
-      return { player: toPlayerDto(updated.rows[0]), sessionToken };
+      const dto = toPlayerDto(updated.rows[0]);
+      if (dto.needsUsername && cleanDefault) dto.suggestedName = cleanDefault;
+      return { player: dto, sessionToken };
     }
     if (currentPlayer && currentPlayer.authType === 'guest') {
       const upgraded = await this.pool.query(
@@ -492,8 +575,8 @@ class PostgresStore {
              google_sub = $2,
              email = $3,
              avatar_url = $4,
-             name = COALESCE(NULLIF(name, ''), $5),
-             save_data = COALESCE(save_data, $6::jsonb),
+             needs_username = (name = ''),
+             save_data = COALESCE(save_data, $5::jsonb),
              updated_at = NOW(),
              last_seen_at = NOW()
          WHERE id = $1
@@ -503,38 +586,65 @@ class PostgresStore {
           sub,
           email || null,
           avatarUrl || null,
-          cleanDefault,
           saveData && typeof saveData === 'object' ? JSON.stringify(saveData) : null,
         ]
       );
       if (upgraded.rows[0]) {
-        return { player: toPlayerDto(upgraded.rows[0]), sessionToken: null };
+        const dto = toPlayerDto(upgraded.rows[0]);
+        if (dto.needsUsername && cleanDefault) dto.suggestedName = cleanDefault;
+        return { player: dto, sessionToken: null };
       }
     }
     const id = crypto.randomUUID();
-    const nextSave = saveData && typeof saveData === 'object' ? { ...saveData, name: cleanDefault } : null;
+    const nextSave = saveData && typeof saveData === 'object' ? { ...saveData, name: '' } : null;
     const inserted = await this.pool.query(
-      `INSERT INTO players (id, auth_type, google_sub, email, avatar_url, name, save_data)
-       VALUES ($1, 'google', $2, $3, $4, $5, $6::jsonb)
+      `INSERT INTO players (id, auth_type, google_sub, email, avatar_url, name, needs_username, save_data)
+       VALUES ($1, 'google', $2, $3, $4, '', TRUE, $5::jsonb)
        RETURNING *`,
-      [id, sub, email || null, avatarUrl || null, cleanDefault, nextSave ? JSON.stringify(nextSave) : null]
+      [id, sub, email || null, avatarUrl || null, nextSave ? JSON.stringify(nextSave) : null]
     );
     const sessionToken = await this.createSession(id);
-    return { player: toPlayerDto(inserted.rows[0]), sessionToken };
+    const dto = toPlayerDto(inserted.rows[0]);
+    if (cleanDefault) dto.suggestedName = cleanDefault;
+    return { player: dto, sessionToken };
   }
 
-  async updatePlayerSave(playerId, { name, saveData }) {
+  async setUsername(playerId, name) {
     await this.init();
-    const cleanName = name ? sanitizeDriverName(name, '') : '';
+    const cleanName = sanitizeDriverName(name, '');
+    if (cleanName.length < 2) throw new Error('Username must be at least 2 characters.');
+    try {
+      const res = await this.pool.query(
+        `UPDATE players
+         SET name = $2,
+             needs_username = FALSE,
+             save_data = CASE
+               WHEN save_data IS NULL THEN NULL
+               ELSE jsonb_set(save_data, '{name}', to_jsonb($2::text), true)
+             END,
+             updated_at = NOW(),
+             last_seen_at = NOW()
+         WHERE id = $1
+         RETURNING *`,
+        [playerId, cleanName]
+      );
+      return toPlayerDto(res.rows[0]);
+    } catch (err) {
+      if (err?.code === '23505') throw new UsernameTakenError();
+      throw err;
+    }
+  }
+
+  async updatePlayerSave(playerId, { saveData }) {
+    await this.init();
     const res = await this.pool.query(
       `UPDATE players
-       SET name = COALESCE(NULLIF($2, ''), name),
-           save_data = COALESCE($3::jsonb, save_data),
+       SET save_data = COALESCE($2::jsonb, save_data),
            updated_at = NOW(),
            last_seen_at = NOW()
        WHERE id = $1
        RETURNING *`,
-      [playerId, cleanName, saveData && typeof saveData === 'object' ? JSON.stringify(saveData) : null]
+      [playerId, saveData && typeof saveData === 'object' ? JSON.stringify(saveData) : null]
     );
     return toPlayerDto(res.rows[0]);
   }
@@ -729,6 +839,7 @@ class PostgresStore {
 
   async deletePlayer(playerId) {
     await this.init();
+    await this.pool.query('DELETE FROM online_presence WHERE player_id = $1', [playerId]);
     const res = await this.pool.query('DELETE FROM players WHERE id = $1', [playerId]);
     return res.rowCount > 0;
   }

@@ -894,6 +894,9 @@ kbd {
 .auth-status.err {
   color: #ff6b81;
 }
+.auth-status.ok {
+  color: #48f0a0;
+}
 .account-row {
   display: flex;
   gap: 10px;
