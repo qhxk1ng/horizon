@@ -38,11 +38,16 @@ let mp = null;
 const db = getDb();
 db.init().catch((err) => console.error('[db] init failed:', err));
 
-async function serveFile(req, res, filePath) {
+async function serveFile(req, res, filePath, url) {
   let st;
   try {
     st = await fsp.stat(filePath);
     if (st.isDirectory()) {
+      if (url.pathname !== '/' && !url.pathname.endsWith('/')) {
+        res.writeHead(301, { Location: `${url.pathname}/${url.search}`, 'Cache-Control': 'public, max-age=3600' });
+        res.end();
+        return true;
+      }
       filePath = join(filePath, 'index.html');
       st = await fsp.stat(filePath);
     }
@@ -109,12 +114,8 @@ const server = http.createServer(async (req, res) => {
       res.end('Forbidden');
       return;
     }
-    if (await serveFile(req, res, filePath)) return;
-    // SPA fallback
-    if (!extname(rel)) {
-      if (await serveFile(req, res, join(ROOT, 'index.html'))) return;
-    }
-    res.writeHead(404, { 'Content-Type': 'text/plain' });
+    if (await serveFile(req, res, filePath, url)) return;
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Robots-Tag': 'noindex' });
     res.end('Not found');
   } catch (e) {
     console.error(e);
