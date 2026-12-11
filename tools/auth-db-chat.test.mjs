@@ -154,6 +154,19 @@ test('unique username enforcement prevents duplicates across guest and Google re
   const picked = await pickFree.json();
   assert.equal(picked.player.name, 'ApexQueen');
   assert.equal(picked.player.needsUsername, false);
+
+  // Auto-generated guest ('DriverXXXX') upgrading to Google is still asked to choose a username
+  const { player: autoGuest } = await db.createOrUpdateGuest({ currentPlayer: null, name: 'Driver4321' });
+  const { player: upgradedGuest } = await db.upsertGooglePlayer({
+    currentPlayer: autoGuest,
+    sub: 'google-from-auto-guest',
+    email: 'freshuser@gmail.com',
+    emailVerified: true,
+    avatarUrl: null,
+    defaultName: 'FreshUser',
+  });
+  assert.equal(upgradedGuest.needsUsername, true);
+  assert.equal(upgradedGuest.name, '');
 });
 
 test('all-chat broadcasts across worlds and delivers recent history on join', async (t) => {

@@ -464,6 +464,7 @@ export class Game {
   }
 
   promptUsername(enterGame = true) {
+    const prevState = this.state;
     this.state = 'naming';
     const p = this.auth.player;
     this.menus.askUsername({
@@ -479,6 +480,10 @@ export class Game {
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.player) throw new Error(data.error || 'Could not save username.');
         this.applyAuthenticatedPlayer(data.player, enterGame);
+        if (!enterGame) {
+          this.state = prevState === 'naming' ? 'freeroam' : prevState;
+          this.menus.openPause('online');
+        }
         return data.player;
       },
     });
@@ -512,12 +517,22 @@ export class Game {
   }
 
   async signOutAccount() {
-    this.scheduleCloudSave(true);
+    clearTimeout(this._cloudSaveTimer);
+    if (this.auth?.authenticated) {
+      await fetch('/api/player/save', {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: this.save.data.name, saveData: this.save.data }),
+      }).catch(() => {});
+    }
     await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
     this.auth.authenticated = false;
     this.auth.player = null;
-    this.save.data.name = '';
-    this.save.write(true);
+    this.save.reset();
+    if (this.player && (this.player.spec.id !== this.save.currentCar?.id || this.player.paint?.color !== this.save.currentCar?.paint?.color)) {
+      this.switchCar(this.save.data.current);
+    }
     if (this.settings.online) this.net.rename('');
     this.quitToTitle();
   }

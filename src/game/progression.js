@@ -44,6 +44,21 @@ export class Save {
       for (const car of packEntries(pack)) if (!out.garage.some((g) => g.id === car.id)) out.garage.push(car);
       out.contentPacks.push(pack.id);
     }
+    // Migrate untouched pre-GT3 starter saves so slot 0 is the red gloss Porsche 911 GT3.
+    if (
+      out.current === 0 &&
+      out.garage[0]?.id === 'gt' &&
+      out.xp === 0 &&
+      out.credits === def.credits &&
+      out.stats.racesDone === 0 &&
+      out.stats.distance === 0
+    ) {
+      const idx = out.garage.findIndex((g) => g.id === 'gt3');
+      const gt3Entry = { id: 'gt3', paint: { color: '#c81d25', finish: 'gloss' } };
+      if (idx > 0) out.garage.splice(idx, 1);
+      if (idx !== 0) out.garage.unshift(gt3Entry);
+      out.current = 0;
+    }
     return out;
   }
 

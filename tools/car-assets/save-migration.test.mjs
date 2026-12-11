@@ -96,3 +96,20 @@ test('the classic F1 save becomes the modern McLaren without losing progress or 
   save.write(true);
   assert.equal(new Save().owns('rb19'), false);
 });
+
+test('untouched pre-GT3 starter saves migrate slot 0 to the red gloss Porsche 911 GT3', () => {
+  const old = new Save().defaults();
+  old.garage = [
+    { id: 'gt', paint: { color: '#c81d25', finish: 'gloss' } },
+    { id: 'shelby', paint: { color: '#175ca6', finish: 'gloss' } },
+    { id: 'gt3', paint: { color: '#5f969e', finish: 'gloss' } },
+  ];
+  old.current = 0;
+  stored.set(key, JSON.stringify(old));
+  const save = new Save();
+  assert.equal(save.data.garage[0].id, 'gt3');
+  assert.equal(save.data.garage[0].paint.color, '#c81d25');
+  assert.equal(save.data.garage[0].paint.finish, 'gloss');
+  assert.equal(save.currentCar.id, 'gt3');
+  assert.equal(save.data.garage.filter(car => car.id === 'gt3').length, 1);
+});

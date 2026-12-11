@@ -184,13 +184,19 @@ class MemoryStore {
     }
     if (currentPlayer && currentPlayer.authType === 'guest' && this.players.has(currentPlayer.id)) {
       const row = this.players.get(currentPlayer.id);
+      const needsPick = !row.name || /^Driver\d{4}$/i.test(row.name);
       row.auth_type = 'google';
       row.google_sub = sub;
       row.email = email || null;
       row.email_verified = Boolean(emailVerified);
       row.avatar_url = avatarUrl || null;
-      row.needs_username = !row.name;
-      if (!row.save_data && saveData && typeof saveData === 'object') row.save_data = saveData;
+      if (needsPick) row.name = '';
+      row.needs_username = needsPick;
+      if (!row.save_data && saveData && typeof saveData === 'object') {
+        row.save_data = needsPick ? { ...saveData, name: '' } : saveData;
+      } else if (needsPick && row.save_data && typeof row.save_data === 'object') {
+        row.save_data = { ...row.save_data, name: '' };
+      }
       row.updated_at = new Date().toISOString();
       row.last_seen_at = row.updated_at;
       this.byGoogleSub.set(sub, row.id);
@@ -602,8 +608,13 @@ class PostgresStore {
              email = $3,
              email_verified = $4,
              avatar_url = $5,
-             needs_username = (name = ''),
-             save_data = COALESCE(save_data, $6::jsonb),
+             needs_username = (name = '' OR name ~* '^Driver[0-9]{4}$'),
+             name = CASE WHEN (name = '' OR name ~* '^Driver[0-9]{4}$') THEN '' ELSE name END,
+             save_data = CASE
+               WHEN COALESCE(save_data, $6::jsonb) IS NULL THEN NULL
+               WHEN (name = '' OR name ~* '^Driver[0-9]{4}$') THEN jsonb_set(COALESCE(save_data, $6::jsonb), '{name}', '""'::jsonb, true)
+               ELSE COALESCE(save_data, $6::jsonb)
+             END,
              updated_at = NOW(),
              last_seen_at = NOW()
          WHERE id = $1
