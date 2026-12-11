@@ -66,6 +66,9 @@ export class Game {
   constructor() {
     this.params = new URLSearchParams(location.search);
     this.save = new Save();
+    this.auth = { checked: false, authenticated: false, googleEnabled: false, googleClientId: null, player: null };
+    this._cloudSaveTimer = null;
+    this.save.onWrite = (_data, immediate) => this.scheduleCloudSave(immediate);
     this.settings = { ...DEFAULT_SETTINGS, aiSkill: 0.93, ...this.save.data.settings };
     // older saves stored the steering assist as on/off
     if (typeof this.settings.steeringAssist === 'boolean') this.settings.steeringAssist = this.settings.steeringAssist ? 'normal' : 'off';
@@ -101,7 +104,11 @@ export class Game {
       document.getElementById('ui').appendChild(msg);
       this.save?.write(true);
     });
-    addEventListener('beforeunload', () => this.save?.write(true));
+    addEventListener('beforeunload', () => {
+      this.save?.write(true);
+      this.flushCloudSaveBeacon();
+    });
+    const authReady = this.loadAuthSession();
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.toneMapping = THREE.NoToneMapping;
@@ -194,6 +201,11 @@ export class Game {
       if (stars) this.progression.addCredits(stars * 2000);
     };
 
+    await authReady;
+    this.settings = { ...DEFAULT_SETTINGS, aiSkill: 0.93, ...this.save.data.settings };
+    if (typeof this.settings.steeringAssist === 'boolean') this.settings.steeringAssist = this.settings.steeringAssist ? 'normal' : 'off';
+    this.save.data.settings = this.settings;
+
     const cur = this.save.currentCar;
     const forced = this.params.get('car');
     this.player = this.spawnPlayer(forced && CAR_BY_ID[forced] ? { id: forced, paint: {} } : cur);
@@ -234,8 +246,20 @@ export class Game {
       this.save.write(true);
     }
     if (this.settings.online) this.net.connect();
-    if (this.params.has('play') || EMBED) this.enterFreeRoam();
-    else this.showTitle();
+    const authParam = this.params.get('auth');
+    if (authParam) {
+      const cleanUrl = new URL(location.href);
+      cleanUrl.searchParams.delete('auth');
+      history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+    }
+    if (this.params.has('play') || EMBED || (authParam === 'google' && this.auth.authenticated)) {
+      this.enterFreeRoam(this.save.data.firstRun);
+    } else {
+      this.showTitle();
+      if (authParam === 'error') {
+        this.hud.toast('GOOGLE SIGN-IN', 'Sign-in was cancelled or could not be completed.', 'info', 4500);
+      }
+    }
     this.last = performance.now();
     renderer.setAnimationLoop(() => this.loop());
     window.__game = this;
@@ -389,21 +413,140 @@ export class Game {
     if (el) el.textContent = n.state === 'connected' ? `● ONLINE · World ${n.world} · ${n.humanCount() + 1} driving` : n.state === 'connecting' || n.state === 'reconnecting' ? 'Connecting…' : n.state === 'outdated' ? 'New version — reload to go online' : '● OFFLINE · solo';
   }
 
+  async loadAuthSession() {
+    try {
+      const res = await fetch('/api/auth/me', { credentials: 'same-origin' });
+      if (!res.ok) return;
+      const data = await res.json();
+      this.auth = {
+        checked: true,
+        authenticated: Boolean(data.authenticated && data.player),
+        googleEnabled: Boolean(data.googleEnabled),
+        googleClientId: data.googleClientId || null,
+        player: data.player || null,
+      };
+      if (this.auth.player) {
+        if (this.auth.player.saveData) this.save.applyCloudSave(this.auth.player.saveData, this.auth.player.name);
+        if (this.auth.player.name) {
+          this.save.data.name = this.auth.player.name;
+          try {
+            localStorage.setItem('horizon-remade-save-v1', JSON.stringify(this.save.data));
+          } catch {}
+        }
+      }
+    } catch {
+      this.auth.checked = true;
+    }
+  }
+
+  applyAuthenticatedPlayer(player, enterGame = true) {
+    if (!player) return;
+    const prevCar = this.save.currentCar?.id;
+    const prevPaint = this.save.currentCar?.paint?.color;
+    this.auth.authenticated = true;
+    this.auth.player = player;
+    const hadCloudSave = Boolean(player.saveData && this.save.applyCloudSave(player.saveData, player.name));
+    if (player.name) this.save.data.name = player.name;
+    if (hadCloudSave) {
+      this.settings = { ...DEFAULT_SETTINGS, aiSkill: 0.93, ...this.save.data.settings };
+      if (typeof this.settings.steeringAssist === 'boolean') this.settings.steeringAssist = this.settings.steeringAssist ? 'normal' : 'off';
+      this.save.data.settings = this.settings;
+      this.applySettings();
+      const nextCar = this.save.currentCar;
+      if (this.player && nextCar && (nextCar.id !== prevCar || nextCar.paint?.color !== prevPaint)) {
+        this.switchCar(this.save.data.current);
+      }
+    }
+    this.save.write(true);
+    if (this.settings.online) this.net.rename(this.save.data.name);
+    if (enterGame) this.enterFreeRoam(this.save.data.firstRun);
+  }
+
+  async signInGuest(name) {
+    const res = await fetch('/api/auth/guest', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, saveData: this.save.data }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.player) throw new Error(data.error || 'Could not sign in as guest.');
+    this.applyAuthenticatedPlayer(data.player, true);
+    return data.player;
+  }
+
+  async signInGoogleCode(code, enterGame = true) {
+    const res = await fetch('/api/auth/google/code', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code, saveData: this.save.data }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.player) throw new Error(data.error || 'Google sign-in failed.');
+    this.applyAuthenticatedPlayer(data.player, enterGame);
+    return data.player;
+  }
+
+  async signOutAccount() {
+    this.scheduleCloudSave(true);
+    await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+    this.auth.authenticated = false;
+    this.auth.player = null;
+    this.save.data.name = '';
+    this.save.write(true);
+    if (this.settings.online) this.net.rename('');
+    this.quitToTitle();
+  }
+
+  scheduleCloudSave(immediate = false) {
+    if (!this.auth?.authenticated) return;
+    clearTimeout(this._cloudSaveTimer);
+    const send = () => {
+      fetch('/api/player/save', {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: this.save.data.name, saveData: this.save.data }),
+      }).catch(() => {});
+    };
+    if (immediate) send();
+    else this._cloudSaveTimer = setTimeout(send, 1500);
+  }
+
+  flushCloudSaveBeacon() {
+    if (!this.auth?.authenticated || typeof navigator.sendBeacon !== 'function') return;
+    try {
+      const payload = new Blob([JSON.stringify({ name: this.save.data.name, saveData: this.save.data })], { type: 'application/json' });
+      navigator.sendBeacon('/api/player/save', payload);
+    } catch {}
+  }
+
   startFromTitle() {
     if (this.state !== 'title') return;
     this.state = 'naming';
     this.audio.init();
     this.audio.ui('select');
-    if (!this.save.data.name) {
-      const def = 'Driver' + Math.floor(1000 + Math.random() * 9000);
-      this.menus.askName(def, (name) => {
-        this.save.data.name = name;
-        this.save.write(true);
-        if (this.net.state === 'connected') this.net.rename(name);
-        else if (this.settings.online) this.net.connect();
-        this.enterFreeRoam(true);
+    if (!this.auth.authenticated) {
+      const def = this.save.data.name || 'Driver' + Math.floor(1000 + Math.random() * 9000);
+      this.menus.askAuth({
+        defaultName: def,
+        googleEnabled: this.auth.googleEnabled,
+        googleClientId: this.auth.googleClientId,
+        onGuest: (name) => this.signInGuest(name),
+        onGoogleCode: (code) => this.signInGoogleCode(code, true),
+        onGoogleRedirect: () => {
+          this.save.write(true);
+          location.href = '/api/auth/google';
+        },
       });
-    } else this.enterFreeRoam();
+    } else {
+      if (!this.save.data.name && this.auth.player?.name) {
+        this.save.data.name = this.auth.player.name;
+        this.save.write(true);
+      }
+      this.enterFreeRoam();
+    }
   }
 
   enterFreeRoam(firstTime = false) {
@@ -418,7 +561,7 @@ export class Game {
     if (firstTime || d.firstRun) {
       d.firstRun = false;
       this.save.write();
-      setTimeout(() => this.hud.toast('HOW TO PLAY', 'W/S drive · A/D steer · SPACE handbrake · R rewind · ESC festival menu', 'info', 7000), 2800);
+      setTimeout(() => this.hud.toast('HOW TO PLAY', 'W/S drive · A/D steer · SPACE handbrake · Y all chat · ESC festival menu', 'info', 7000), 2800);
       setTimeout(() => this.hud.toast('FIND EVENTS', 'Drive into the glowing beacons to start races — press M for the map', 'info', 7000), 6500);
       // guide new drivers to the closest race
       const p = this.player.physics.pos;
@@ -889,7 +1032,7 @@ export class Game {
     if (!this.chatBox) {
       this.chatBox = document.createElement('div');
       this.chatBox.className = 'chat-compose';
-      this.chatBox.innerHTML = '<input maxlength="120" placeholder="Say something… (Enter to send, Esc to cancel)">';
+      this.chatBox.innerHTML = '<input maxlength="160" placeholder="All Chat — message everyone online… (Enter to send, Esc to cancel)">';
       this.ui.appendChild(this.chatBox);
       const inp = this.chatBox.querySelector('input');
       inp.addEventListener('keydown', (e) => {

@@ -107,7 +107,7 @@ export function worldNumber(v) {
 }
 
 export class World {
-  constructor({ id = 1, build = 'dev', cap = WORLD_CAP, log = false, onEmpty = null, settings = null, onSettings = null } = {}) {
+  constructor({ id = 1, build = 'dev', cap = WORLD_CAP, log = false, onEmpty = null, settings = null, onSettings = null, onChat = null, onJoin = null } = {}) {
     this.id = id;
     this.build = build;
     this.cap = cap;
@@ -115,6 +115,8 @@ export class World {
     this.onEmpty = onEmpty;
     this.settings = worldSettings(settings);
     this.onSettings = onSettings; // the host may keep them across restarts
+    this.onChat = onChat;
+    this.onJoin = onJoin;
     this.sockets = new Set(); // every open connection
     this.clients = new Set(); // connections that said hello and joined the world
     this.race = null;
@@ -161,6 +163,9 @@ export class World {
     const client = {
       id: 0,
       socket,
+      playerId: null,
+      authType: 'guest',
+      authPlayer: null,
       name: 'Driver',
       car: 'gt',
       paint: '#ff2d87',
@@ -257,9 +262,13 @@ export class World {
       case 'chat': {
         if (client.chatBudget < 1) return;
         client.chatBudget -= 1;
-        const m = cleanText(msg.m, 120);
+        const m = cleanText(msg.m, 160);
         if (!m) return;
-        this.broadcast({ t: 'chat', id: client.id, name: client.name, m });
+        if (this.onChat) {
+          this.onChat(client, m);
+          return;
+        }
+        this.broadcast({ t: 'chat', id: client.id, name: client.name, authType: client.authType || 'guest', world: this.id, channel: 'all', m });
         return;
       }
       case 'emote':
@@ -308,7 +317,11 @@ export class World {
       return this.close(client, CLOSE.full, 'full');
     }
     client.id = this.nextId++;
-    client.name = cleanText(msg.name, 16) || 'Driver' + client.id;
+    if (client.authPlayer) {
+      client.playerId = client.authPlayer.id;
+      client.authType = client.authPlayer.authType || 'guest';
+    }
+    client.name = cleanText(client.authPlayer?.name || msg.name, 16) || 'Driver' + client.id;
     client.car = cleanText(msg.car, 24) || 'gt';
     client.paint = /^#[0-9a-fA-F]{6}$/.test(msg.paint) ? msg.paint : '#ff2d87';
     const players = [...this.clients].map((c) => ({ id: c.id, name: c.name, car: c.car, paint: c.paint }));
@@ -317,6 +330,7 @@ export class World {
     this.retune();
     this.sendTo(client, { t: 'welcome', id: client.id, world: this.id, cap: this.cap, hz: this.hz, players, now: now(), protocol: PROTOCOL, settings: this.settings, race: this.race ? this.raceInfo(this.race) : null });
     this.broadcast({ t: 'join', p: { id: client.id, name: client.name, car: client.car, paint: client.paint } }, client);
+    this.onJoin?.(client);
     if (this.log) console.log(`[mp] ${client.name} joined world ${this.id} (${this.clients.size} players)`);
   }
 

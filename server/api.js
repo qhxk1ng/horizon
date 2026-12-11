@@ -1,0 +1,180 @@
+// HTTP JSON API for player accounts, Google OAuth, cloud save sync, and All-Chat history.
+import {
+  SESSION_COOKIE,
+  OAUTH_STATE_COOKIE,
+  googleConfig,
+  parseCookies,
+  isSecureRequest,
+  requestOrigin,
+  makeSessionCookie,
+  clearCookieHeader,
+  makeOAuthStateCookie,
+  buildGoogleAuthUrl,
+  exchangeGoogleCode,
+} from './auth.js';
+import { getDb, sanitizeDriverName } from './db.js';
+
+function sendJson(res, status, data, extraHeaders = {}) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...extraHeaders,
+  });
+  res.end(body);
+}
+
+async function readJsonBody(req, maxBytes = 256 * 1024) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > maxBytes) throw new Error('Payload too large');
+    chunks.push(chunk);
+  }
+  if (!chunks.length) return {};
+  const text = Buffer.concat(chunks).toString('utf8');
+  return JSON.parse(text);
+}
+
+export async function handleApi(req, res, db = getDb()) {
+  const url = new URL(req.url, 'http://localhost');
+  if (!url.pathname.startsWith('/api/')) return false;
+
+  const secure = isSecureRequest(req);
+  const cookies = parseCookies(req);
+  const sessionToken = cookies[SESSION_COOKIE] || '';
+  const gcfg = googleConfig();
+
+  try {
+    if (url.pathname === '/api/auth/me' && req.method === 'GET') {
+      const player = await db.getPlayerBySessionToken(sessionToken);
+      sendJson(res, 200, {
+        authenticated: Boolean(player),
+        googleEnabled: gcfg.enabled,
+        googleClientId: gcfg.enabled ? gcfg.clientId : null,
+        player,
+      });
+      return true;
+    }
+
+    if (url.pathname === '/api/auth/guest' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const name = sanitizeDriverName(body.name, '');
+      if (!name) {
+        sendJson(res, 400, { error: 'Please enter a driver name.' });
+        return true;
+      }
+      const currentPlayer = await db.getPlayerBySessionToken(sessionToken);
+      const { player, sessionToken: nextToken } = await db.createOrUpdateGuest({
+        currentPlayer,
+        name,
+        saveData: body.saveData,
+      });
+      const headers = nextToken ? { 'Set-Cookie': makeSessionCookie(nextToken, secure) } : {};
+      sendJson(res, 200, { ok: true, player }, headers);
+      return true;
+    }
+
+    if (url.pathname === '/api/auth/google/code' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (!body.code || typeof body.code !== 'string') {
+        sendJson(res, 400, { error: 'Missing Google authorization code.' });
+        return true;
+      }
+      const profile = await exchangeGoogleCode({ code: body.code, redirectUri: 'postmessage' });
+      const currentPlayer = await db.getPlayerBySessionToken(sessionToken);
+      const { player, sessionToken: nextToken } = await db.upsertGooglePlayer({
+        currentPlayer,
+        ...profile,
+        saveData: body.saveData,
+      });
+      const headers = nextToken ? { 'Set-Cookie': makeSessionCookie(nextToken, secure) } : {};
+      sendJson(res, 200, { ok: true, player }, headers);
+      return true;
+    }
+
+    if (url.pathname === '/api/auth/google' && req.method === 'GET') {
+      if (!gcfg.enabled) {
+        sendJson(res, 503, { error: 'Google sign-in is not configured.' });
+        return true;
+      }
+      const { state, url: authUrl } = buildGoogleAuthUrl(req);
+      res.writeHead(302, {
+        Location: authUrl,
+        'Set-Cookie': makeOAuthStateCookie(state, secure),
+        'Cache-Control': 'no-store',
+      });
+      res.end();
+      return true;
+    }
+
+    if (url.pathname === '/api/auth/google/callback' && req.method === 'GET') {
+      const errParam = url.searchParams.get('error');
+      const code = url.searchParams.get('code');
+      const state = url.searchParams.get('state');
+      const expectedState = cookies[OAUTH_STATE_COOKIE] || '';
+      const clearState = clearCookieHeader(OAUTH_STATE_COOKIE, secure);
+      if (errParam || !code || !state || state !== expectedState) {
+        res.writeHead(302, {
+          Location: '/?auth=error',
+          'Set-Cookie': clearState,
+          'Cache-Control': 'no-store',
+        });
+        res.end();
+        return true;
+      }
+      const redirectUri = `${requestOrigin(req)}/api/auth/google/callback`;
+      const profile = await exchangeGoogleCode({ code, redirectUri });
+      const currentPlayer = await db.getPlayerBySessionToken(sessionToken);
+      const { sessionToken: nextToken } = await db.upsertGooglePlayer({
+        currentPlayer,
+        ...profile,
+      });
+      const setCookies = [clearState];
+      if (nextToken) setCookies.push(makeSessionCookie(nextToken, secure));
+      res.writeHead(302, {
+        Location: '/?auth=google',
+        'Set-Cookie': setCookies,
+        'Cache-Control': 'no-store',
+      });
+      res.end();
+      return true;
+    }
+
+    if (url.pathname === '/api/auth/logout' && req.method === 'POST') {
+      await db.deleteSession(sessionToken);
+      sendJson(res, 200, { ok: true }, { 'Set-Cookie': clearCookieHeader(SESSION_COOKIE, secure) });
+      return true;
+    }
+
+    if (url.pathname === '/api/player/save' && (req.method === 'PUT' || req.method === 'POST')) {
+      const currentPlayer = await db.getPlayerBySessionToken(sessionToken);
+      if (!currentPlayer) {
+        sendJson(res, 401, { error: 'Not authenticated' });
+        return true;
+      }
+      const body = await readJsonBody(req);
+      const saveData = body.saveData && typeof body.saveData === 'object' ? body.saveData : null;
+      const player = await db.updatePlayerSave(currentPlayer.id, {
+        name: body.name || saveData?.name,
+        saveData,
+      });
+      sendJson(res, 200, { ok: true, player });
+      return true;
+    }
+
+    if (url.pathname === '/api/chat/history' && req.method === 'GET') {
+      const messages = await db.getRecentChat(40);
+      sendJson(res, 200, { messages });
+      return true;
+    }
+
+    sendJson(res, 404, { error: 'API route not found' });
+    return true;
+  } catch (err) {
+    console.error('[api]', err);
+    if (!res.headersSent) sendJson(res, 500, { error: err.message || 'Internal error' });
+    return true;
+  }
+}

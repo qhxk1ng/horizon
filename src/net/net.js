@@ -105,6 +105,7 @@ export class NetClient {
     this.pinger = null;
     this.burst = [];
     this.chatLog = [];
+    this.onChatUpdate = null;
     this.retry = 0;
     this.retryTimer = null;
     this.dropTimer = null;
@@ -425,11 +426,30 @@ export class NetClient {
       case 'pong':
         this.clock.sample(m.c, m.now);
         break;
-      case 'chat':
-        this.chatLog.push({ name: m.name, m: m.m });
-        if (this.chatLog.length > 100) this.chatLog.shift();
-        this.showChat(m.name, m.m);
+      case 'chat_history': {
+        const list = Array.isArray(m.messages) ? m.messages : [];
+        this.chatLog = list.slice(-100);
+        this.onChatUpdate?.({ type: 'history', messages: this.chatLog });
         break;
+      }
+      case 'chat': {
+        const entry = {
+          id: m.id,
+          name: m.name,
+          authType: m.authType || 'guest',
+          world: m.world,
+          channel: m.channel || 'all',
+          m: m.m,
+          ts: m.ts,
+        };
+        if (!entry.id || !this.chatLog.some((x) => x.id === entry.id)) {
+          this.chatLog.push(entry);
+          if (this.chatLog.length > 100) this.chatLog.shift();
+          this.showChat(entry.name, entry.m, entry.authType);
+          this.onChatUpdate?.({ type: 'message', entry });
+        }
+        break;
+      }
       case 'profile': {
         const p = this.players.get(m.id);
         if (p) {
@@ -860,23 +880,27 @@ export class NetClient {
 
   // ------------------------------------------------------------ chat
   chat(text) {
-    this.send({ t: 'chat', m: text });
+    this.send({ t: 'chat', channel: 'all', m: text });
   }
 
-  showChat(name, text) {
+  showChat(name, text, authType = 'guest') {
     const d = document.createElement('div');
-    d.innerHTML = `<b>${escapeHtml(name)}:</b> ${escapeHtml(text)}`;
+    const badge = authType === 'google' ? '<span class="chat-verified" title="Google account">✓</span>' : '';
+    d.innerHTML = `<span class="chat-tag">[ALL]</span> <b>${escapeHtml(name)}${badge}:</b> ${escapeHtml(text)}`;
     this.chatOverlay.appendChild(d);
     while (this.chatOverlay.children.length > 6) this.chatOverlay.firstChild.remove();
     setTimeout(() => d.remove(), 9500);
   }
 
   rename(name) {
-    if (this.state === 'connected') {
-      this.disconnect();
-      setTimeout(() => this.connect(), 300);
-    }
     void name;
+    if (!this.wantOnline && this.state === 'offline') return;
+    if (this.ws || this.state === 'connected' || this.state === 'connecting' || this.state === 'reconnecting') {
+      this.disconnect();
+      setTimeout(() => this.connect(), 180);
+    } else if (this.game.settings?.online) {
+      this.connect();
+    }
   }
 
   profileChanged() {

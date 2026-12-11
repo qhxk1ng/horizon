@@ -3,13 +3,20 @@
 //   ws://host/ws?world=N   (N defaults to 1; a full world sends the client on to N+1)
 import { WebSocketServer } from 'ws';
 import { World, worldNumber } from './hub.js';
+import { getDb } from './db.js';
+import { parseCookies, SESSION_COOKIE } from './auth.js';
 
 export { PROTOCOL } from './hub.js';
 
-export function attachMultiplayer(httpServer, { path = '/ws', log = false, build = 'dev', cap } = {}) {
+export function attachMultiplayer(httpServer, { path = '/ws', log = false, build = 'dev', cap, db = getDb() } = {}) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024, perMessageDeflate: false });
   const worlds = new Map();
   const saved = new Map(); // world settings outlive an empty world while the server runs
+  const unsubscribeChat = db.subscribeChat((entry) => {
+    const msg = { t: 'chat', ...entry };
+    for (const w of worlds.values()) w.broadcast(msg);
+  });
+
   const worldFor = (n) => {
     let w = worlds.get(n);
     if (!w) {
@@ -20,12 +27,35 @@ export function attachMultiplayer(httpServer, { path = '/ws', log = false, build
         log,
         settings: saved.get(n),
         onSettings: (s) => saved.set(n, s),
+        onChat: (client, message) => {
+          Promise.resolve(
+            db.insertChatMessage({
+              playerId: client.playerId || null,
+              senderName: client.name,
+              authType: client.authType || 'guest',
+              worldId: n,
+              channel: 'all',
+              message,
+            })
+          ).catch((err) => {
+            if (log) console.error('[mp] chat store failed:', err.message);
+          });
+        },
+        onJoin: async (client) => {
+          try {
+            const messages = await db.getRecentChat(40);
+            if (messages.length && !client.gone) {
+              client.socket.send(JSON.stringify({ t: 'chat_history', messages }));
+            }
+          } catch {}
+        },
         onEmpty: (empty) => worlds.get(n) === empty && worlds.delete(n),
       });
       worlds.set(n, w);
     }
     return w;
   };
+
   httpServer.on('upgrade', (req, socket, head) => {
     let url;
     try {
@@ -35,20 +65,35 @@ export function attachMultiplayer(httpServer, { path = '/ws', log = false, build
     }
     if (url.pathname !== path) return;
     const n = worldNumber(url.searchParams.get('world'));
+    const cookies = parseCookies(req);
+    const sessionToken = cookies[SESSION_COOKIE] || '';
+    const authPromise = sessionToken ? db.getPlayerBySessionToken(sessionToken).catch(() => null) : Promise.resolve(null);
+
     wss.handleUpgrade(req, socket, head, (ws) => {
       const world = worldFor(n);
       const client = world.connect({
         send: (text) => ws.readyState === 1 && ws.send(text),
         close: (code, reason) => ws.close(code, reason),
       });
-      ws.on('message', (data) => world.message(client, data.toString('utf8')));
-      ws.on('close', () => world.disconnect(client));
+      let chain = authPromise.then((player) => {
+        if (player) client.authPlayer = player;
+      });
+      ws.on('message', (data) => {
+        const text = data.toString('utf8');
+        chain = chain.then(() => world.message(client, text)).catch(() => {});
+      });
+      ws.on('close', () => {
+        chain.finally(() => world.disconnect(client));
+      });
       ws.on('error', () => {});
     });
   });
+
   httpServer.on('close', () => {
+    unsubscribeChat();
     for (const w of worlds.values()) w.stop();
   });
+
   const stats = () => {
     const list = [...worlds.values()].map((w) => w.stats());
     return { players: list.reduce((n, w) => n + w.players, 0), worlds: list };

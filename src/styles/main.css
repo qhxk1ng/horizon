@@ -869,6 +869,37 @@ kbd {
 .btn.primary {
   background: var(--pink);
 }
+.btn.google-btn,
+.account-row .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.btn.google-btn {
+  background: rgba(255, 255, 255, 0.14);
+}
+.google-icon {
+  display: inline-flex;
+  align-items: center;
+}
+.auth-status {
+  display: none;
+  margin-top: 12px;
+  font-size: 14px;
+  color: rgba(255, 255, 255, 0.8);
+}
+.auth-status.on {
+  display: block;
+}
+.auth-status.err {
+  color: #ff6b81;
+}
+.account-row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
 .btn:hover,
 .btn:focus {
   background: #fff;
@@ -1508,6 +1539,17 @@ kbd {
 }
 .chat-line b {
   color: var(--pink);
+}
+.chat-tag {
+  color: var(--cyan);
+  font-family: var(--font-cond);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  font-size: 12px;
+}
+.chat-verified {
+  color: #48f0a0;
+  font-size: 12px;
 }
 
 /* results */

@@ -20,8 +20,31 @@ export function xpForLevel(level) {
 
 export class Save {
   constructor() {
+    this.onWrite = null;
     this.data = this.load();
     this._t = null;
+  }
+
+  normalize(d) {
+    if (!d || d.version !== 1) return null;
+    const def = this.defaults();
+    const out = { ...def, ...d, stats: { ...def.stats, ...d.stats }, settings: { ...def.settings, ...d.settings } };
+    // Cars that are no longer in the game (the original fictional roster) leave the
+    // garage; the selection follows the car the player was driving, else the Ferrari.
+    const selected = Array.isArray(d.garage) ? d.garage[d.current] : null;
+    out.garage = (out.garage || []).filter((g) => CAR_BY_ID[g.id]);
+    if (!out.garage.length) out.garage = def.garage;
+    const keep = selected ? out.garage.indexOf(selected) : -1;
+    out.current = keep >= 0 ? keep : Math.max(0, out.garage.findIndex((g) => g.id === 'gt'));
+    // Grant this release's cars once, preserving the selected car, credits,
+    // existing paint, records and all other progress in older saves.
+    out.contentPacks = Array.isArray(d.contentPacks) ? [...d.contentPacks] : [];
+    for (const pack of CAR_PACKS) {
+      if (out.contentPacks.includes(pack.id)) continue;
+      for (const car of packEntries(pack)) if (!out.garage.some((g) => g.id === car.id)) out.garage.push(car);
+      out.contentPacks.push(pack.id);
+    }
+    return out;
   }
 
   defaults() {
@@ -52,27 +75,8 @@ export class Save {
     try {
       const raw = localStorage.getItem(KEY);
       if (raw) {
-        const d = JSON.parse(raw);
-        if (d && d.version === 1) {
-          const def = this.defaults();
-          const out = { ...def, ...d, stats: { ...def.stats, ...d.stats }, settings: { ...def.settings, ...d.settings } };
-          // Cars that are no longer in the game (the original fictional roster) leave the
-          // garage; the selection follows the car the player was driving, else the Ferrari.
-          const selected = Array.isArray(d.garage) ? d.garage[d.current] : null;
-          out.garage = (out.garage || []).filter((g) => CAR_BY_ID[g.id]);
-          if (!out.garage.length) out.garage = def.garage;
-          const keep = selected ? out.garage.indexOf(selected) : -1;
-          out.current = keep >= 0 ? keep : Math.max(0, out.garage.findIndex((g) => g.id === 'gt'));
-          // Grant this release's cars once, preserving the selected car, credits,
-          // existing paint, records and all other progress in older saves.
-          out.contentPacks = Array.isArray(d.contentPacks) ? [...d.contentPacks] : [];
-          for (const pack of CAR_PACKS) {
-            if (out.contentPacks.includes(pack.id)) continue;
-            for (const car of packEntries(pack)) if (!out.garage.some((g) => g.id === car.id)) out.garage.push(car);
-            out.contentPacks.push(pack.id);
-          }
-          return out;
-        }
+        const normalized = this.normalize(JSON.parse(raw));
+        if (normalized) return normalized;
       }
     } catch (e) {
       console.warn('save load failed', e);
@@ -80,11 +84,23 @@ export class Save {
     return this.defaults();
   }
 
+  applyCloudSave(remote, fallbackName = '') {
+    const normalized = this.normalize(remote);
+    if (!normalized) return false;
+    if (fallbackName && !normalized.name) normalized.name = fallbackName;
+    this.data = normalized;
+    try {
+      localStorage.setItem(KEY, JSON.stringify(this.data));
+    } catch {}
+    return true;
+  }
+
   write(now = false) {
     const doWrite = () => {
       try {
         localStorage.setItem(KEY, JSON.stringify(this.data));
       } catch {}
+      this.onWrite?.(this.data, now);
     };
     if (now) return doWrite();
     clearTimeout(this._t);

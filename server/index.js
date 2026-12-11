@@ -6,6 +6,8 @@ import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { attachMultiplayer } from './multiplayer.js';
+import { getDb } from './db.js';
+import { handleApi } from './api.js';
 
 const ROOT = resolve(fileURLToPath(new URL('../dist', import.meta.url)));
 const PORT = Number(process.env.PORT) || 8080;
@@ -33,6 +35,8 @@ const MIME = {
 const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.json', '.svg', '.txt', '.xml', '.webmanifest']);
 
 let mp = null;
+const db = getDb();
+db.init().catch((err) => console.error('[db] init failed:', err));
 
 async function serveFile(req, res, filePath) {
   let st;
@@ -91,6 +95,7 @@ const server = http.createServer(async (req, res) => {
       res.end(JSON.stringify({ ok: true, build: BUILD, ...(mp ? mp.stats() : {}) }));
       return;
     }
+    if (await handleApi(req, res, db)) return;
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.writeHead(405);
       res.end();
@@ -123,7 +128,7 @@ let BUILD = 'dev';
 try {
   BUILD = JSON.parse(await fsp.readFile(join(ROOT, 'version.json'), 'utf8')).build || 'dev';
 } catch {}
-mp = attachMultiplayer(server, { log: true, build: BUILD });
+mp = attachMultiplayer(server, { log: true, build: BUILD, db });
 
 server.listen(PORT, HOST, async () => {
   try {
@@ -140,6 +145,7 @@ server.listen(PORT, HOST, async () => {
 for (const sig of ['SIGINT', 'SIGTERM'])
   process.on(sig, () => {
     console.log('Shutting down…');
+    db.close().catch(() => {});
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 2000).unref();
   });

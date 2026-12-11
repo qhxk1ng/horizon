@@ -48,6 +48,7 @@ export class Menus {
   }
 
   close() {
+    if (this.game?.net) this.game.net.onChatUpdate = null;
     if (this.layer) {
       const l = this.layer;
       l.classList.add('closing');
@@ -59,6 +60,7 @@ export class Menus {
   }
 
   mount(el) {
+    if (this.game?.net) this.game.net.onChatUpdate = null;
     if (this.layer) this.layer.remove();
     this.layer = el;
     this.root.appendChild(el);
@@ -160,6 +162,130 @@ export class Menus {
     );
     this.mount(el);
     this.titleEl = el;
+  }
+
+  googleIcon() {
+    const wrap = h('span', { class: 'google-icon', 'aria-hidden': 'true' });
+    wrap.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16"><path fill="#EA4335" d="M12 10.2v3.9h5.5c-.24 1.25-.95 2.31-2.02 3.02l3.27 2.54c1.91-1.76 3.01-4.35 3.01-7.43 0-.71-.06-1.39-.18-2.03H12z"/><path fill="#4285F4" d="M12 22c2.73 0 5.02-.9 6.69-2.44l-3.27-2.54c-.9.61-2.06.97-3.42.97-2.63 0-4.86-1.77-5.66-4.16H2.96v2.61A10 10 0 0 0 12 22z"/><path fill="#FBBC05" d="M6.34 13.83A6.01 6.01 0 0 1 6.02 12c0-.64.11-1.26.32-1.83V7.56H2.96A10 10 0 0 0 2 12c0 1.61.39 3.14 1.08 4.44l3.26-2.61z"/><path fill="#34A853" d="M12 6.01c1.48 0 2.81.51 3.86 1.51l2.89-2.89C17.01 3.01 14.72 2 12 2A10 10 0 0 0 2.96 7.56l3.38 2.61C7.14 7.78 9.37 6.01 12 6.01z"/></svg>`;
+    return wrap;
+  }
+
+  startGoogleSignIn({ googleEnabled, googleClientId, onGoogleCode, onGoogleRedirect, onStatus, onBusy }) {
+    if (!googleEnabled) {
+      onStatus?.('Google sign-in is not configured on this server.', true);
+      return;
+    }
+    onBusy?.(true);
+    onStatus?.('Opening Google sign-in…', false);
+    const gis = window.google?.accounts?.oauth2;
+    if (gis && googleClientId) {
+      try {
+        const client = gis.initCodeClient({
+          client_id: googleClientId,
+          scope: 'openid email profile',
+          ux_mode: 'popup',
+          callback: async (resp) => {
+            if (!resp?.code) {
+              onBusy?.(false);
+              onStatus?.('Google sign-in was cancelled.', true);
+              return;
+            }
+            try {
+              onStatus?.('Signing in with Google…', false);
+              await onGoogleCode(resp.code);
+            } catch (err) {
+              onBusy?.(false);
+              onStatus?.(err?.message || 'Google sign-in failed.', true);
+            }
+          },
+          error_callback: (err) => {
+            if (err?.type === 'popup_failed_to_open') {
+              onGoogleRedirect?.();
+              return;
+            }
+            onBusy?.(false);
+            onStatus?.('Google sign-in cancelled.', true);
+          },
+        });
+        client.requestCode();
+        return;
+      } catch {
+        // fall back to full redirect OAuth below
+      }
+    }
+    onGoogleRedirect?.();
+  }
+
+  askAuth({ defaultName, googleEnabled, googleClientId, onGuest, onGoogleCode, onGoogleRedirect }) {
+    const input = h('input', { class: 'name-input focusable primary', maxlength: '16', value: defaultName, placeholder: 'Enter driver name…', spellcheck: 'false' });
+    const status = h('div', { class: 'auth-status' });
+    const guestBtn = h('button', { class: 'btn primary focusable' }, 'SIGN IN AS GUEST');
+    const googleBtn = googleEnabled
+      ? h('button', { class: 'btn google-btn focusable' }, this.googleIcon(), h('span', {}, 'SIGN UP WITH GOOGLE'))
+      : null;
+
+    const setStatus = (msg, isErr = false) => {
+      status.textContent = msg || '';
+      status.classList.toggle('err', Boolean(isErr));
+      status.classList.toggle('on', Boolean(msg));
+    };
+    const setBusy = (busy) => {
+      guestBtn.disabled = busy;
+      if (googleBtn) googleBtn.disabled = busy;
+      input.disabled = busy;
+    };
+
+    const submitGuest = async () => {
+      const n = input.value.replace(/[^\w .\-]/g, '').trim().slice(0, 16) || defaultName;
+      this.game.input.textFocus = false;
+      setBusy(true);
+      setStatus('Signing in as guest…', false);
+      try {
+        await onGuest(n);
+      } catch (err) {
+        setBusy(false);
+        setStatus(err?.message || 'Could not sign in as guest.', true);
+      }
+    };
+
+    guestBtn.addEventListener('click', submitGuest);
+    if (googleBtn) {
+      googleBtn.addEventListener('click', () => {
+        this.game.input.textFocus = false;
+        this.startGoogleSignIn({
+          googleEnabled,
+          googleClientId,
+          onGoogleCode,
+          onGoogleRedirect,
+          onStatus: setStatus,
+          onBusy: setBusy,
+        });
+      });
+    }
+
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') submitGuest();
+    });
+    input.addEventListener('focus', () => (this.game.input.textFocus = true));
+    input.addEventListener('blur', () => (this.game.input.textFocus = false));
+
+    const el = h(
+      'div',
+      { class: 'screen dialog-screen', 'data-noback': '1' },
+      h(
+        'div',
+        { class: 'dialog wide' },
+        h('div', { class: 'dialog-kicker' }, `WELCOME TO THE ${FESTIVAL_NAME.toUpperCase()}`),
+        h('div', { class: 'dialog-title' }, 'Enter the Festival'),
+        h('p', {}, 'Sign in as a guest with your driver name, or sign up with Google to save your garage, credits, and records to your profile.'),
+        input,
+        status,
+        h('div', { class: 'dialog-actions' }, guestBtn, googleBtn)
+      )
+    );
+    this.mount(el);
+    setTimeout(() => input.focus(), 60);
   }
 
   askName(defaultName, onDone) {
@@ -511,20 +637,83 @@ export class Menus {
     const game = this.game;
     const net = game.net;
     const st = net.status();
-    const chatLog = h('div', { class: 'chat-log' }, net.chatLog.slice(-30).map((m) => h('div', { class: 'chat-line' }, h('b', {}, escapeHtml(m.name) + ': '), escapeHtml(m.m))));
-    const chatInput = h('input', { class: 'chat-input focusable', maxlength: '120', placeholder: 'Say something to your world…' });
+    const renderChatLine = (m) =>
+      h(
+        'div',
+        { class: 'chat-line' },
+        h('span', { class: 'chat-tag' }, '[ALL]'),
+        ' ',
+        h('b', {}, escapeHtml(m.name) + (m.authType === 'google' ? ' ✓' : '') + ': '),
+        escapeHtml(m.m)
+      );
+    const chatLog = h('div', { class: 'chat-log' }, net.chatLog.slice(-40).map(renderChatLine));
+    net.onChatUpdate = (ev) => {
+      if (!chatLog.isConnected) return;
+      if (ev.type === 'history') {
+        chatLog.replaceChildren(...net.chatLog.slice(-40).map(renderChatLine));
+      } else if (ev.type === 'message' && ev.entry) {
+        chatLog.append(renderChatLine(ev.entry));
+        while (chatLog.children.length > 60) chatLog.firstChild.remove();
+      }
+      chatLog.scrollTop = chatLog.scrollHeight;
+    };
+    const chatInput = h('input', { class: 'chat-input focusable', maxlength: '160', placeholder: 'All Chat — message everyone online… (Enter to send)' });
     chatInput.addEventListener('keydown', (e) => {
       e.stopPropagation();
       if (e.key === 'Enter' && chatInput.value.trim()) {
         net.chat(chatInput.value.trim());
         chatInput.value = '';
-        setTimeout(() => this.openPause('online'), 150);
       }
     });
     chatInput.addEventListener('focus', () => (game.input.textFocus = true));
     chatInput.addEventListener('blur', () => (game.input.textFocus = false));
     const raceOpts = game.events.races.filter((r) => r.type !== 'drag').map((r) => h('option', { value: r.id }, r.name));
     const raceSel = h('select', { class: 'focusable' }, raceOpts);
+    const auth = game.auth;
+    const accountLabel = auth?.authenticated
+      ? auth.player?.authType === 'google'
+        ? `Google · ${escapeHtml(auth.player.name)}${auth.player.email ? ` (${escapeHtml(auth.player.email)})` : ''}`
+        : `Guest · ${escapeHtml(auth.player?.name || game.save.data.name || 'Driver')}`
+      : `Guest (local) · ${escapeHtml(game.save.data.name || 'Driver')}`;
+    const accountStatus = h('div', { class: 'auth-status' });
+    const linkGoogleBtn =
+      auth?.googleEnabled && auth?.player?.authType !== 'google'
+        ? h(
+            'button',
+            {
+              class: 'btn small primary focusable',
+              onclick: () => {
+                this.startGoogleSignIn({
+                  googleEnabled: auth.googleEnabled,
+                  googleClientId: auth.googleClientId,
+                  onGoogleCode: async (code) => {
+                    await game.signInGoogleCode(code, false);
+                    this.openPause('online');
+                  },
+                  onGoogleRedirect: () => {
+                    game.save.write(true);
+                    location.href = '/api/auth/google';
+                  },
+                  onStatus: (msg, isErr) => {
+                    accountStatus.textContent = msg || '';
+                    accountStatus.classList.toggle('err', Boolean(isErr));
+                    accountStatus.classList.toggle('on', Boolean(msg));
+                  },
+                });
+              },
+            },
+            this.googleIcon(),
+            h('span', {}, 'SIGN UP WITH GOOGLE')
+          )
+        : null;
+    const signOutBtn = h(
+      'button',
+      {
+        class: 'btn small focusable',
+        onclick: () => game.signOutAccount(),
+      },
+      auth?.authenticated ? 'SIGN OUT' : 'SWITCH DRIVER'
+    );
     body.append(
       h(
         'div',
@@ -532,6 +721,10 @@ export class Menus {
         h(
           'div',
           { class: 'online-left' },
+          h('div', { class: 'sec-title' }, 'DRIVER ACCOUNT'),
+          h('div', { class: 'muted' }, accountLabel),
+          accountStatus,
+          h('div', { class: 'account-row' }, linkGoogleBtn, signOutBtn),
           h('div', { class: 'sec-title' }, 'CONNECTION'),
           h('div', { class: 'online-status ' + st.state }, st.label),
           st.state === 'outdated'
@@ -561,7 +754,7 @@ export class Menus {
             )
           )
         ),
-        h('div', { class: 'online-right' }, h('div', { class: 'sec-title' }, 'WORLD CHAT'), chatLog, chatInput)
+        h('div', { class: 'online-right' }, h('div', { class: 'sec-title' }, 'ALL CHAT · EVERYONE ONLINE'), chatLog, chatInput)
       )
     );
     setTimeout(() => (chatLog.scrollTop = chatLog.scrollHeight), 0);

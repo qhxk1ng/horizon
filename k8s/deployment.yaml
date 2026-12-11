@@ -38,6 +38,11 @@ spec:
               value: "production"
             - name: PORT
               value: "8080"
+            - name: PUBLIC_ORIGIN
+              value: "https://horizon.haadit.com"
+          envFrom:
+            - secretRef:
+                name: horizon-secrets
           readinessProbe:
             httpGet:
               path: /health
@@ -100,6 +105,11 @@ spec:
               value: "production"
             - name: PORT
               value: "8080"
+            - name: PUBLIC_ORIGIN
+              value: "https://horizon.haadit.com"
+          envFrom:
+            - secretRef:
+                name: horizon-secrets
           readinessProbe:
             httpGet:
               path: /health

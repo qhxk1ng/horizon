@@ -1,5 +1,7 @@
 import { defineConfig } from 'vite';
 import { attachMultiplayer } from './server/multiplayer.js';
+import { getDb } from './server/db.js';
+import { handleApi } from './server/api.js';
 
 // One id per build (set by tools/deploy.mjs). The page sends it when joining a world and the
 // server asks pages from another build to reload, since the map may have changed between them.
@@ -11,10 +13,28 @@ function multiplayerPlugin() {
   return {
     name: 'horizon-multiplayer',
     configureServer(server) {
-      if (server.httpServer) attachMultiplayer(server.httpServer, { log: true });
+      const db = getDb();
+      db.init().catch((err) => console.error('[db] dev init:', err));
+      server.middlewares.use(async (req, res, next) => {
+        if (req.url?.startsWith('/api/')) {
+          await handleApi(req, res, db);
+          return;
+        }
+        next();
+      });
+      if (server.httpServer) attachMultiplayer(server.httpServer, { log: true, db });
     },
     configurePreviewServer(server) {
-      if (server.httpServer) attachMultiplayer(server.httpServer, { log: true, build: BUILD_ID });
+      const db = getDb();
+      db.init().catch((err) => console.error('[db] preview init:', err));
+      server.middlewares.use(async (req, res, next) => {
+        if (req.url?.startsWith('/api/')) {
+          await handleApi(req, res, db);
+          return;
+        }
+        next();
+      });
+      if (server.httpServer) attachMultiplayer(server.httpServer, { log: true, build: BUILD_ID, db });
     },
     generateBundle() {
       this.emitFile({ type: 'asset', fileName: 'version.json', source: JSON.stringify({ build: BUILD_ID }) });
