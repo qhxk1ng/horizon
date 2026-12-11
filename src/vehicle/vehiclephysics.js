@@ -619,6 +619,11 @@ export class VehiclePhysics {
       const B = surf.cornerStiffness ?? 10.5,
         C = surf.cornerShape ?? 1.45;
       let Fy = -Fz * mu * Math.sin(C * Math.atan(B * alpha));
+      // Prevent low-speed explicit-Euler lateral tyre chatter when coasting/idling to rest.
+      if (speed < 1.2 && Math.abs(throttle) < 0.02) {
+        const maxStableFy = (0.32 * (Fz / G) * Math.abs(vLat)) / dt;
+        if (Math.abs(Fy) > maxStableFy) Fy = Math.sign(Fy) * maxStableFy;
+      }
       // longitudinal: drive, brakes, rolling resistance
       let driveShare = 0;
       if (w.driven) {
@@ -758,6 +763,19 @@ export class VehiclePhysics {
     this.angVel.addScaledVector(_tmp, dt);
     // mild angular damping
     this.angVel.multiplyScalar(1 - dt * 0.15);
+    // Static parking friction holds an unbraked/idle car still on gentle slopes without micro-creep.
+    if (
+      grounded >= 3 &&
+      Math.abs(inp.throttle) < 0.02 &&
+      inp.brake < 0.02 &&
+      this.vel.x * this.vel.x + this.vel.z * this.vel.z < 0.0064 &&
+      Math.abs(this.angVel.y) < 0.08 &&
+      Math.hypot(this.force.x, this.force.z) < lateralForce * 0.55
+    ) {
+      this.vel.x = 0;
+      this.vel.z = 0;
+      this.angVel.y = 0;
+    }
     this.pos.addScaledVector(this.vel, dt);
     const wl = this.angVel.length();
     if (wl > 1e-6) {

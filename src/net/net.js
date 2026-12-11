@@ -45,6 +45,7 @@ const _v = new THREE.Vector3();
 const _q = new THREE.Quaternion();
 const _m = new THREE.Matrix4();
 const _one = new THREE.Vector3(1, 1, 1);
+const _zero = new THREE.Vector3();
 
 // light-weight kinematic body so remote cars can be bumped into
 class RemoteBody {
@@ -642,20 +643,25 @@ export class NetClient {
   sendState(dt) {
     const g = this.game;
     const ph = g.player.physics;
+    const parked = ph.vel.lengthSq() < 0.01 && ph.angVel.lengthSq() < 0.01 && Math.abs(ph.input.throttle) < 0.02;
     // smoothed horizontal acceleration: lets others predict launches and braking
-    if (this.prevVel && dt > 0) {
+    if (parked) {
+      this.acc.set(0, 0, 0);
+    } else if (this.prevVel && dt > 0) {
       const k = 1 - Math.exp(-dt / 0.08);
       this.acc.x += (THREE.MathUtils.clamp((ph.vel.x - this.prevVel.x) / dt, -30, 30) - this.acc.x) * k;
       this.acc.z += (THREE.MathUtils.clamp((ph.vel.z - this.prevVel.z) / dt, -30, 30) - this.acc.z) * k;
     }
     (this.prevVel ||= new THREE.Vector3()).copy(ph.vel);
+    const vel = parked ? _zero : ph.vel;
+    const angVel = parked ? _zero : ph.angVel;
     const f = (ph.input.brake > 0.1 ? 1 : 0) | (g.env.lightsOn ? 2 : 0) | (ph.gear < 0 ? 4 : 0) | (g.race.running ? 8 : 0);
     const w = ph.wheels.map(wheelCode);
     const st = (this._st ||= { acc: this.acc });
     st.pos = ph.pos;
     st.quat = ph.quat;
-    st.vel = ph.vel;
-    st.angVel = ph.angVel;
+    st.vel = vel;
+    st.angVel = angVel;
     st.steer = ph.steerAngle;
     st.key = `${ph.gear}|${f}|${w.map(wheelLook).join('')}`;
     const now = localNow();
@@ -665,8 +671,8 @@ export class NetClient {
       ts: Math.round(this.clock.now(now)),
       p: [r2(ph.pos.x), r2(ph.pos.y), r2(ph.pos.z)],
       q: [r3(ph.quat.x), r3(ph.quat.y), r3(ph.quat.z), r3(ph.quat.w)],
-      v: [r2(ph.vel.x), r2(ph.vel.y), r2(ph.vel.z)],
-      av: [r3(ph.angVel.x), r3(ph.angVel.y), r3(ph.angVel.z)],
+      v: [r2(vel.x), r2(vel.y), r2(vel.z)],
+      av: [r3(angVel.x), r3(angVel.y), r3(angVel.z)],
       ac: [r2(this.acc.x), r2(this.acc.z)],
       st: r2(ph.steerAngle),
       f,

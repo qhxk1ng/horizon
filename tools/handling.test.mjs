@@ -112,3 +112,23 @@ test('airborne steering cannot pivot the chassis and an unloaded contact stays f
   assert.ok(q.force.z <= 0, 'unloaded tyres accelerated the car without traction');
   assert.ok([...q.pos.toArray(), ...q.vel.toArray(), ...q.quat.toArray()].every(Number.isFinite));
 });
+
+test('parked cars settle without lateral chatter on flat and sloped roads', () => {
+  for (const [sx, sz] of [[0, 0], [0.03, 0.01]]) {
+    const l = Math.hypot(sx, 1, sz);
+    const sloped = {
+      height: (x, z) => -sx * x - sz * z,
+      sample(x, z, n) { Object.assign(n, { x: sx / l, y: 1 / l, z: sz / l }); return -sx * x - sz * z; },
+      surfaceAt: () => SURF.ROAD,
+    };
+    const p = new VehiclePhysics(CAR_BY_ID.fastback, sloped);
+    p.reset(0, 0, 0.4, 0.55);
+    for (let i = 0; i < 180; i++) p.step(DT);
+    const startX = p.pos.x, startZ = p.pos.z;
+    for (let i = 0; i < 360; i++) {
+      p.step(DT);
+      assert.ok(Math.hypot(p.vel.x, p.vel.z) < 1e-6, `lateral creep while parked (${p.vel.x}, ${p.vel.z})`);
+      assert.ok(Math.hypot(p.pos.x - startX, p.pos.z - startZ) < 1e-6, 'car drifted while parked');
+    }
+  }
+});
