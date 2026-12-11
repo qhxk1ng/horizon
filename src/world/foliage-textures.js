@@ -1,7 +1,8 @@
 // Small, deterministic botanical sprites: connected twigs, individual leaf
 // silhouettes and visible gaps instead of opaque circular canopy stamps.
 import * as THREE from 'three';
-import { mulberry32 } from '../core/math.js';
+import { mulberry32, clamp } from '../core/math.js';
+import { getMaxAnisotropy } from './textures.js';
 
 const leaves = new Map();
 const barks = new Map();
@@ -193,8 +194,34 @@ export function makeFoliageTexture(kind = 'broad') {
   texture.magFilter = THREE.LinearFilter;
   texture.mipmaps = foliageMipmaps(data, size);
   texture.generateMipmaps = false;
-  texture.anisotropy = 4;
+  texture.anisotropy = Math.min(16, Math.max(1, getMaxAnisotropy()));
   texture.needsUpdate = true;
+  // Derive a matching tangent-space normal map from leaf luminance relief so canopy foliage catches directional sunlight.
+  const nData = new Uint8Array(size * size * 4);
+  const lum = (px, py) => {
+    const cx = clamp(px, 0, size - 1), cy = clamp(py, 0, size - 1);
+    const k = (cy * size + cx) * 4;
+    const a = data[k + 3] / 255;
+    return (0.299 * data[k] + 0.587 * data[k + 1] + 0.114 * data[k + 2]) * (0.002 + 0.003 * a);
+  };
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const nx = (lum(x - 1, y) - lum(x + 1, y)) * 2.8;
+    const ny = (lum(x, y - 1) - lum(x, y + 1)) * 2.8;
+    const l = Math.hypot(nx, ny, 1);
+    const i = (y * size + x) * 4;
+    nData[i] = clamp(Math.round((nx / l) * 127 + 128), 0, 255);
+    nData[i + 1] = clamp(Math.round((ny / l) * 127 + 128), 0, 255);
+    nData[i + 2] = clamp(Math.round((1 / l) * 127 + 128), 0, 255);
+    nData[i + 3] = 255;
+  }
+  const normalTex = new THREE.DataTexture(nData, size, size, THREE.RGBAFormat);
+  normalTex.colorSpace = THREE.NoColorSpace;
+  normalTex.minFilter = THREE.LinearMipmapLinearFilter;
+  normalTex.magFilter = THREE.LinearFilter;
+  normalTex.generateMipmaps = true;
+  normalTex.anisotropy = texture.anisotropy;
+  normalTex.needsUpdate = true;
+  texture.userData.normalMap = normalTex;
   texture.userData.alphaCoverage = data.reduce((sum, value, i) => sum + (i % 4 === 3 && value > 97 ? 1 : 0), 0) / (size * size);
   leaves.set(kind, texture);
   return texture;
@@ -202,34 +229,60 @@ export function makeFoliageTexture(kind = 'broad') {
 
 export function makeFoliageBark(kind = 'oak') {
   if (barks.has(kind)) return barks.get(kind);
-  const w = 128, h = 512;
+  const w = 256, h = 1024;
   const mapData = new Uint8Array(w * h * 4);
-  const bumpData = new Uint8Array(w * h * 4);
+  const heightArr = new Float32Array(w * h);
+  const roughData = new Uint8Array(w * h * 4);
+  const normData = new Uint8Array(w * h * 4);
   const rnd = mulberry32(kind === 'birch' ? 6201 : kind === 'palm' ? 6202 : 6203);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const u = x / w, v = y / h;
-    const grain = rnd() * 0.13;
-    let shade, color, height;
+    const grain = (rnd() - 0.5) * 0.14;
+    let shade, color, height, rough;
     if (kind === 'birch') {
-      const scar = Math.sin(v * TAU * 31 + Math.sin(u * TAU * 3) * 1.8) > 0.9 && Math.sin(u * TAU * 5 + Math.floor(v * 25)) > 0.15;
-      shade = scar ? 0.24 + grain : 0.83 + grain;
-      color = [205, 201, 188];
-      height = scar ? 0.3 : 0.65 + grain;
+      const scar = Math.sin(v * TAU * 31 + Math.sin(u * TAU * 3) * 1.8) > 0.88 && Math.sin(u * TAU * 5 + Math.floor(v * 25)) > 0.12;
+      const strip = Math.sin(v * TAU * 9 + u * TAU * 2) * 0.05;
+      shade = scar ? 0.22 + grain : 0.85 + grain + strip;
+      color = [207, 202, 188];
+      height = scar ? 0.25 : 0.68 + grain * 0.5 + strip;
+      rough = scar ? 0.96 : 0.84;
     } else if (kind === 'palm') {
-      const rings = Math.sin(v * TAU * 24 + Math.sin(u * TAU * 3) * 0.22);
-      shade = 0.66 + Math.max(0, rings) * 0.29 + grain;
+      const rings = Math.sin(v * TAU * 26 + Math.sin(u * TAU * 3) * 0.25);
+      const fiber = Math.sin(u * TAU * 24 + v * TAU * 8) * 0.06;
+      shade = 0.68 + Math.max(0, rings) * 0.3 + fiber + grain;
       color = [133, 119, 94];
-      height = 0.46 + rings * 0.24;
+      height = 0.46 + rings * 0.28 + fiber;
+      rough = 0.94 - Math.max(0, rings) * 0.08;
     } else {
-      const groove = Math.pow(Math.max(0, Math.sin(u * TAU * 19 + Math.sin(v * TAU * 2) * 0.8 + Math.sin(v * TAU * 11) * 0.12)), 7);
-      const flakes = Math.sin(v * TAU * 26 + u * TAU * 3) * 0.045;
-      shade = 0.88 - groove * 0.49 + flakes + grain;
-      color = [115, 104, 88];
-      height = 0.73 - groove * 0.5 + flakes;
+      const groove = Math.pow(Math.max(0, Math.sin(u * TAU * 19 + Math.sin(v * TAU * 2) * 0.85 + Math.sin(v * TAU * 11) * 0.14)), 6);
+      const secondary = Math.sin(u * TAU * 38 + v * TAU * 5) * 0.06;
+      const flakes = Math.sin(v * TAU * 28 + u * TAU * 3) * 0.055;
+      shade = 0.88 - groove * 0.5 + flakes + secondary + grain;
+      color = [116, 104, 87];
+      height = 0.76 - groove * 0.56 + flakes + secondary;
+      rough = 0.92 + groove * 0.06;
     }
-    const i = (y * w + x) * 4;
-    for (let k = 0; k < 3; k++) { mapData[i + k] = color[k] * shade; bumpData[i + k] = height * 255; }
-    mapData[i + 3] = bumpData[i + 3] = 255;
+    const idx = y * w + x;
+    heightArr[idx] = height;
+    const i = idx * 4;
+    for (let k = 0; k < 3; k++) mapData[i + k] = clamp(Math.round(color[k] * shade), 0, 255);
+    const rv = clamp(Math.round(rough * 255), 0, 255);
+    roughData[i] = roughData[i + 1] = roughData[i + 2] = rv;
+    mapData[i + 3] = roughData[i + 3] = 255;
+  }
+  for (let y = 0; y < h; y++) {
+    const ym = (y - 1 + h) % h, yp = (y + 1) % h;
+    for (let x = 0; x < w; x++) {
+      const xm = (x - 1 + w) % w, xp = (x + 1) % w;
+      const nx = (heightArr[y * w + xm] - heightArr[y * w + xp]) * 6.5;
+      const ny = (heightArr[ym * w + x] - heightArr[yp * w + x]) * 4.5;
+      const l = Math.hypot(nx, ny, 1);
+      const i = (y * w + x) * 4;
+      normData[i] = clamp(Math.round((nx / l) * 127 + 128), 0, 255);
+      normData[i + 1] = clamp(Math.round((ny / l) * 127 + 128), 0, 255);
+      normData[i + 2] = clamp(Math.round((1 / l) * 127 + 128), 0, 255);
+      normData[i + 3] = 255;
+    }
   }
   const make = (data, colorSpace) => {
     const texture = new THREE.DataTexture(data, w, h, THREE.RGBAFormat);
@@ -238,11 +291,11 @@ export function makeFoliageBark(kind = 'oak') {
     texture.minFilter = THREE.LinearMipmapLinearFilter;
     texture.magFilter = THREE.LinearFilter;
     texture.generateMipmaps = true;
-    texture.anisotropy = 4;
+    texture.anisotropy = Math.min(16, Math.max(1, getMaxAnisotropy()));
     texture.needsUpdate = true;
     return texture;
   };
-  const result = { map: make(mapData, THREE.SRGBColorSpace), bumpMap: make(bumpData, THREE.NoColorSpace) };
+  const result = { map: make(mapData, THREE.SRGBColorSpace), normalMap: make(normData, THREE.NoColorSpace), roughnessMap: make(roughData, THREE.NoColorSpace) };
   barks.set(kind, result);
   return result;
 }

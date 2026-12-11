@@ -40,18 +40,21 @@ function addJunctionSurface(material, kind) {
       varying vec2 vJunctionWorld;\n` + shader.fragmentShader;
     shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
       vec3 junctionColor = texture2D(junctionAsphalt, vJunctionWorld / 14.0).rgb;
-      ${assets?.asphalt ? `float jGrain = dot(texture2D(junctionGrain, vJunctionWorld / ${assets.asphalt.tileSize.toFixed(2)}).rgb, vec3(.2126, .7152, .0722));
-        junctionColor *= clamp(jGrain * 5.5 + .55, .65, 1.45);` : ''}
+      ${assets?.asphalt ? `float jGrainA = dot(texture2D(junctionGrain, vJunctionWorld / ${assets.asphalt.tileSize.toFixed(2)}).rgb, vec3(.2126, .7152, .0722));
+        vec2 jRotUv = vec2(-vJunctionWorld.y, vJunctionWorld.x) / ${(assets.asphalt.tileSize * 2.13).toFixed(2)} + vec2(0.37, 0.71);
+        float jGrainB = dot(texture2D(junctionGrain, jRotUv).rgb, vec3(.2126, .7152, .0722));
+        float jGrain = mix(jGrainA, jGrainB, 0.36);
+        junctionColor *= clamp(jGrain * 5.5 + .55, .62, 1.48);` : ''}
       ${assets?.asphaltMacro ? `float jMacro = dot(texture2D(junctionMacro, vJunctionWorld / ${assets.asphaltMacro.tileSize.toFixed(2)}).rgb, vec3(.2126, .7152, .0722));
-        junctionColor *= clamp(mix(1.0, jMacro / .16, .5), .72, 1.3);` : ''}
+        junctionColor *= clamp(mix(1.0, jMacro / .16, .58), .7, 1.32);` : ''}
       float junctionMix = vJunctionBlend;
       ${['road', 'street', 'highway', 'runway', 'track', 'snow'].includes(kind) ? `float edgeLine = (1.0 - smoothstep(.07, .085, min(vJunctionUv.x, 1.0 - vJunctionUv.x))) * smoothstep(.25, .65, max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)));
         junctionMix *= 1.0 - edgeLine;` : ''}
       diffuseColor.rgb = mix(diffuseColor.rgb, junctionColor, junctionMix);
-      roughnessFactor = mix(roughnessFactor, .96, vJunctionBlend);
+      roughnessFactor = mix(roughnessFactor, .92, vJunctionBlend);
     `);
   };
-  material.customProgramCacheKey = () => `${key}-junction-v1`;
+  material.customProgramCacheKey = () => `${key}-junction-v2`;
   return material;
 }
 
@@ -65,11 +68,11 @@ function makeBaseRoadMaterial(kind) {
   const macro = kind === 'dirt' ? null : assets?.asphaltMacro;
   const material = new THREE.MeshStandardMaterial({
     map: makeRoadTexture(kind),
-    roughness: kind === 'dirt' ? 1 : 0.96,
+    roughness: kind === 'dirt' ? 1 : 0.94,
     metalness: 0,
     normalMap: surface?.normalMap || null,
     roughnessMap: surface?.roughnessMap || null,
-    normalScale: new THREE.Vector2().setScalar(kind === 'dirt' ? 0.45 : 0.22),
+    normalScale: new THREE.Vector2().setScalar(kind === 'dirt' ? 0.62 : 0.48),
     polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
   });
   if (surface) {
@@ -85,16 +88,21 @@ function makeBaseRoadMaterial(kind) {
       shader.fragmentShader = 'uniform sampler2D roadAggregate;\nuniform sampler2D roadMacro;\nvarying vec2 vRoadWorld;\n' + shader.fragmentShader;
       shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `
         #include <map_fragment>
-        vec3 aggregate = texture2D(roadAggregate, vNormalMapUv).rgb;
-        float grain = dot(aggregate, vec3(0.2126, 0.7152, 0.0722));
-        float painted = smoothstep(0.2, 0.55, max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)));
+        vec3 aggregateA = texture2D(roadAggregate, vNormalMapUv).rgb;
+        vec2 rotAggregateUv = vec2(-vNormalMapUv.y, vNormalMapUv.x) * 0.47 + vec2(0.31, 0.73);
+        vec3 aggregateB = texture2D(roadAggregate, rotAggregateUv).rgb;
+        float grain = dot(mix(aggregateA, aggregateB, 0.34), vec3(0.2126, 0.7152, 0.0722));
+        float roadPaint = smoothstep(0.35, 0.65, max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)));
         float roadMacroK = 1.0;
         ${macro ? `vec3 macro = texture2D(roadMacro, vRoadWorld / ${macro.tileSize.toFixed(1)}).rgb;
-        roadMacroK = clamp(mix(1.0, dot(macro, vec3(0.2126, 0.7152, 0.0722)) / 0.16, 0.5), 0.72, 1.3);` : ''}
-        diffuseColor.rgb *= mix(clamp(grain * ${kind === 'dirt' ? '4.0' : '5.5'} + 0.55, 0.65, 1.45) * roadMacroK, 1.0, painted * 0.75);
+        roadMacroK = clamp(mix(1.0, dot(macro, vec3(0.2126, 0.7152, 0.0722)) / 0.16, 0.56), 0.7, 1.32);` : ''}
+        diffuseColor.rgb *= mix(clamp(grain * ${kind === 'dirt' ? '4.0' : '5.5'} + 0.55, 0.62, 1.48) * roadMacroK, 1.0, roadPaint * 0.75);
+      `).replace('#include <roughnessmap_fragment>', `
+        #include <roughnessmap_fragment>
+        roughnessFactor = mix(roughnessFactor, 0.52, roadPaint * 0.65);
       `);
     };
-    material.customProgramCacheKey = () => `road-pbr-${kind}-2${macro ? 'm' : ''}`;
+    material.customProgramCacheKey = () => `road-pbr-${kind}-3${macro ? 'm' : ''}`;
   }
   return material;
 }
@@ -102,7 +110,7 @@ function makeBaseRoadMaterial(kind) {
 function makeMudRoadMaterial(soil) {
   const material = new THREE.MeshStandardMaterial({
     color: 0xc1a981, map: soil?.map || makeRoadTexture('dirt'),
-    normalMap: soil?.normalMap || null, normalScale: new THREE.Vector2(.65, .65),
+    normalMap: soil?.normalMap || null, normalScale: new THREE.Vector2(.8, .8),
     roughness: .38, metalness: 0,
     polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
   });
@@ -137,26 +145,28 @@ function makeGravelRoadMaterial(gravel, desert = false) {
     map: gravel.map,
     normalMap: gravel.normalMap,
     roughnessMap: gravel.roughnessMap,
-    normalScale: new THREE.Vector2(0.7, 0.7),
+    normalScale: new THREE.Vector2(0.9, 0.9),
     roughness: 1,
     metalness: 0,
     polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
   });
   material.onBeforeCompile = (shader) => {
     shader.uniforms.roadMask = { value: mask };
-    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vRoadUv;').replace('#include <uv_vertex>', `
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vRoadUv;\nvarying vec2 vGravelWorld;').replace('#include <uv_vertex>', `
       #include <uv_vertex>
       vRoadUv = uv * vec2(1.0, 0.25);
-      vMapUv = (modelMatrix * vec4(position, 1.0)).xz / ${(gravel.tileSize * 1.1).toFixed(2)};
+      vGravelWorld = (modelMatrix * vec4(position, 1.0)).xz;
+      vMapUv = vGravelWorld / ${(gravel.tileSize * 1.1).toFixed(2)};
       vNormalMapUv = vMapUv;
       vRoughnessMapUv = vMapUv;
     `);
-    shader.fragmentShader = 'uniform sampler2D roadMask;\nvarying vec2 vRoadUv;\n' + shader.fragmentShader;
+    shader.fragmentShader = 'uniform sampler2D roadMask;\nvarying vec2 vRoadUv;\nvarying vec2 vGravelWorld;\n' + shader.fragmentShader;
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <map_fragment>', `
         #include <map_fragment>
         vec4 roadM = texture2D(roadMask, vRoadUv);
-        diffuseColor.rgb *= roadM.r * 2.0;
+        float gravelMacro = 0.92 + 0.16 * sin(vGravelWorld.x * 0.09 + sin(vGravelWorld.y * 0.07) * 1.4) * cos(vGravelWorld.y * 0.08 - vGravelWorld.x * 0.04);
+        diffuseColor.rgb *= roadM.r * 2.0 * gravelMacro;
         vec3 verge = vec3(0.07, 0.1, 0.035) * (0.7 + 3.0 * dot(diffuseColor.rgb, vec3(0.333)));
         diffuseColor.rgb = mix(diffuseColor.rgb, ${desert ? 'vec3(.32, .24, .14)' : 'verge'}, roadM.g * ${desert ? '.45' : '.85'});
       `)
@@ -165,7 +175,7 @@ function makeGravelRoadMaterial(gravel, desert = false) {
         roughnessFactor = mix(roughnessFactor, 0.92, roadM.g);
       `);
   };
-  material.customProgramCacheKey = () => `road-gravel-3-${desert}`;
+  material.customProgramCacheKey = () => `road-gravel-4-${desert}`;
   return material;
 }
 
@@ -175,7 +185,7 @@ export function makeShoulderMaterial(snowy = false) {
   const set = assets?.gravel || assets?.dirt;
   const material = new THREE.MeshStandardMaterial({
     color: assets?.gravel ? 0xc7bfb0 : 0x9e9686, map: set?.map || null,
-    normalMap: set?.normalMap || null, normalScale: new THREE.Vector2(0.4, 0.4),
+    normalMap: set?.normalMap || null, normalScale: new THREE.Vector2(0.62, 0.62),
     roughnessMap: set?.roughnessMap || null, roughness: 1,
     vertexColors: true, transparent: true, depthWrite: false,
     polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,

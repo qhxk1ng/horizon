@@ -1,51 +1,197 @@
-// Small, repeatable surface maps authored locally for the built environment.
-// Geometry supplies the construction detail; these maps add material-scale wear.
+// Repeatable high-resolution procedural PBR surface maps authored locally for the built
+// environment (tents, Mediterranean town stucco, terracotta roof tiles, timber & stonework).
+// Each textured surface pairs an sRGB albedo map with tangent-space normals and calibrated roughness.
 import * as THREE from 'three';
-import { mulberry32 } from '../core/math.js';
+import { mulberry32, clamp } from '../core/math.js';
+import { getMaxAnisotropy } from './textures.js';
 
-function surface(kind, seed) {
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 256;
-  const ctx = canvas.getContext('2d');
-  const rnd = mulberry32(seed);
-  const pixels = ctx.createImageData(256, 256);
-  const base = kind === 'wood' ? [122, 102, 77] : kind === 'tile' ? [153, 87, 60] : kind === 'fabric' ? [232, 231, 221] : [217, 214, 205];
-  for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) {
-    const i = (y * 256 + x) * 4;
-    let variation = (rnd() - .5) * (kind === 'plaster' ? 26 : 13);
-    if (kind === 'wood') variation += Math.sin(x * .43 + Math.sin(y * .021) * 1.8) * 8;
-    if (kind === 'fabric') variation += (x % 3 === 0 ? -8 : 0) + (y % 3 === 0 ? -7 : 0);
-    for (let c = 0; c < 3; c++) pixels.data[i + c] = base[c] + variation;
-    pixels.data[i + 3] = 255;
+const TAU = Math.PI * 2;
+
+function hash2(ix, iy, period, seed) {
+  ix = ((ix % period) + period) % period;
+  iy = ((iy % period) + period) % period;
+  let h = (Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 1442695041)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return (((h ^ (h >>> 16)) >>> 0) / 4294967296) * 2 - 1;
+}
+
+function tileNoise(u, v, period, seed, octaves = 4) {
+  let sum = 0, amp = 1, norm = 0, p = period;
+  for (let o = 0; o < octaves; o++) {
+    const x = u * p, y = v * p;
+    const ix = Math.floor(x), iy = Math.floor(y);
+    const fx = x - ix, fy = y - iy;
+    const sx = fx * fx * fx * (fx * (fx * 6 - 15) + 10);
+    const sy = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
+    const a = hash2(ix, iy, p, seed + o * 17);
+    const b = hash2(ix + 1, iy, p, seed + o * 17);
+    const c = hash2(ix, iy + 1, p, seed + o * 17);
+    const d = hash2(ix + 1, iy + 1, p, seed + o * 17);
+    sum += (a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy) * amp;
+    norm += amp;
+    amp *= 0.5;
+    p *= 2;
   }
-  ctx.putImageData(pixels, 0, 0);
-  if (kind === 'tile') {
-    // Overlapping barrel tile courses; roughly 28 cm long at their roof UV scale.
-    for (let row = -1; row < 8; row++) for (let col = -1; col < 16; col++) {
-      const x = col * 18 + (row % 2) * 9, y = row * 36;
-      const gradient = ctx.createLinearGradient(x, 0, x + 18, 0);
-      gradient.addColorStop(0, 'rgba(42,20,12,.4)');
-      gradient.addColorStop(.4, 'rgba(230,165,113,.3)');
-      gradient.addColorStop(1, 'rgba(72,31,20,.25)');
-      ctx.fillStyle = gradient;
-      ctx.fillRect(x, y, 18, 36);
-      ctx.strokeStyle = 'rgba(46,23,15,.5)';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.moveTo(x, y + 35); ctx.quadraticCurveTo(x + 9, y + 39, x + 18, y + 35); ctx.stroke();
+  return sum / norm;
+}
+
+function makeTex(data, size, srgb) {
+  const t = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.anisotropy = Math.min(16, Math.max(1, getMaxAnisotropy()));
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.magFilter = THREE.LinearFilter;
+  t.generateMipmaps = true;
+  t.needsUpdate = true;
+  return t;
+}
+
+function buildPbrMaps(size, normalStrength, sample) {
+  const height = new Float32Array(size * size);
+  const albedo = new Uint8Array(size * size * 4);
+  const rough = new Uint8Array(size * size * 4);
+  const normal = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const idx = y * size + x;
+      const p = idx * 4;
+      const [h, r, g, b, rg] = sample(u, v, x, y);
+      height[idx] = h;
+      albedo[p] = clamp(Math.round(r), 0, 255);
+      albedo[p + 1] = clamp(Math.round(g), 0, 255);
+      albedo[p + 2] = clamp(Math.round(b), 0, 255);
+      albedo[p + 3] = 255;
+      const rv = clamp(Math.round(rg * 255), 0, 255);
+      rough[p] = rough[p + 1] = rough[p + 2] = rv;
+      rough[p + 3] = 255;
     }
   }
-  if (kind === 'wood') {
-    ctx.strokeStyle = 'rgba(25,22,16,.38)';
-    ctx.lineWidth = 2;
-    for (let x = 0; x < 256; x += 64) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 256); ctx.stroke(); }
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const nx = (height[y * size + xm] - height[y * size + xp]) * normalStrength;
+      const ny = (height[ym * size + x] - height[yp * size + x]) * normalStrength;
+      const l = Math.hypot(nx, ny, 1);
+      const p = (y * size + x) * 4;
+      normal[p] = clamp(Math.round((nx / l) * 127 + 128), 0, 255);
+      normal[p + 1] = clamp(Math.round((ny / l) * 127 + 128), 0, 255);
+      normal[p + 2] = clamp(Math.round((1 / l) * 127 + 128), 0, 255);
+      normal[p + 3] = 255;
+    }
   }
-  const map = new THREE.CanvasTexture(canvas);
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.wrapS = map.wrapT = THREE.RepeatWrapping;
-  map.anisotropy = 4;
-  const bump = map.clone();
-  bump.colorSpace = THREE.NoColorSpace;
-  return { map, bumpMap: bump };
+  return {
+    map: makeTex(albedo, size, true),
+    normalMap: makeTex(normal, size, false),
+    roughnessMap: makeTex(rough, size, false),
+  };
+}
+
+function surface(kind, seed) {
+  const S = 512;
+  const rnd = mulberry32(seed);
+  if (kind === 'fabric') {
+    return buildPbrMaps(S, 3.8, (u, v, x, y) => {
+      // Crisply woven tent/sailcloth warp-weft basket weave + stitched seam lines
+      const warp = Math.sin(x * TAU * 0.25);
+      const weft = Math.sin(y * TAU * 0.25);
+      const weave = ((x >> 1) + (y >> 1)) & 1 ? warp * 0.4 + weft * 0.25 : weft * 0.4 + warp * 0.25;
+      const crease = tileNoise(u, v, 3, seed, 3) * 0.45;
+      const seamX = Math.min(u, 1 - u, Math.abs(u - 0.5));
+      const seamY = Math.min(v, 1 - v, Math.abs(v - 0.5));
+      const seam = Math.exp(-((seamX / 0.008) ** 2)) + Math.exp(-((seamY / 0.008) ** 2));
+      const stitch = seam > 0.35 && ((x + y) % 12 < 6) ? 0.14 : 0;
+      const h = weave * 0.22 + crease * 0.3 + seam * 0.35 + stitch * 0.2;
+      const shade = 1.0 + weave * 0.025 + crease * 0.045 - seam * 0.065 + stitch * 0.05;
+      return [h, 232 * shade, 230 * shade, 219 * shade, 0.91 - crease * 0.04 + seam * 0.06];
+    });
+  }
+  if (kind === 'tile') {
+    return buildPbrMaps(S, 6.2, (u, v) => {
+      // Interlocking terracotta barrel courses (4 rows, 8 cols across tile)
+      const cols = 8, rows = 4;
+      const cy = v * rows;
+      const row = Math.floor(cy);
+      const fy = cy - row;
+      const cx = u * cols + (row % 2) * 0.5;
+      const col = Math.floor(cx);
+      const fx = cx - col;
+      const arch = Math.sin(clamp(fx, 0, 1) * Math.PI);
+      const overlap = fy < 0.09 ? fy / 0.09 : 1;
+      const grain = tileNoise(u, v, 10, seed, 3) * 0.14;
+      const variation = hash2(col, row, 16, seed + 5) * 0.12;
+      const moss = Math.max(0, tileNoise(u, v, 6, seed + 29, 3) - 0.25) * (1 - fy) * 0.65;
+      const h = (arch * 0.72 + fy * 0.28) * overlap + grain * 0.25;
+      const ao = (0.72 + 0.28 * arch) * (0.65 + 0.35 * overlap);
+      const r = (168 + variation * 110 + grain * 45) * ao * (1 - moss * 0.4);
+      const g = (92 + variation * 55 + grain * 28) * ao * (1 - moss * 0.1) + moss * 35;
+      const b = (62 + variation * 35 + grain * 20) * ao * (1 - moss * 0.35);
+      return [h, r, g, b, clamp(0.84 - variation * 0.12 + moss * 0.12, 0.68, 0.96)];
+    });
+  }
+  if (kind === 'wood') {
+    return buildPbrMaps(S, 5.2, (u, v) => {
+      const planks = 6;
+      const cu = u * planks;
+      const pi = Math.floor(cu);
+      const fu = cu - pi;
+      const edge = Math.min(fu, 1 - fu);
+      const bevel = clamp(edge / 0.045, 0, 1);
+      const shift = hash2(pi, 0, planks, seed + 3) * 1.9;
+      const ring = Math.sin((fu * 3.8 + tileNoise(u, v * 0.25, 4, seed, 4) * 1.6 + shift) * TAU);
+      const fibers = tileNoise(u * 2, v * 0.25, 16, seed + 19, 3);
+      const boardTint = 0.88 + hash2(pi, 1, planks, seed + 9) * 0.14;
+      const endJoint = Math.min(Math.abs(((v + pi * 0.37) % 1) - 0.5), 0.5);
+      const seam = endJoint < 0.004 ? 0.2 : bevel;
+      const h = (ring * 0.2 + fibers * 0.28) * seam + seam * 0.6;
+      const ao = 0.55 + 0.45 * seam;
+      const shade = boardTint * ao * (0.91 + ring * 0.08 + fibers * 0.07);
+      return [h, 134 * shade, 108 * shade, 80 * shade, clamp(0.76 - ring * 0.06 + (1 - seam) * 0.18, 0.58, 0.94)];
+    });
+  }
+  if (kind === 'stone') {
+    return buildPbrMaps(S, 6.8, (u, v) => {
+      const rows = 4, cols = 2;
+      const cy = v * rows;
+      const row = Math.floor(cy);
+      const fy = cy - row;
+      const cx = u * cols + (row % 2) * 0.45;
+      const col = Math.floor(cx);
+      const fx = cx - col;
+      const mortar = Math.min(Math.min(fx, 1 - fx) * 0.8, Math.min(fy, 1 - fy));
+      const inBlock = clamp((mortar - 0.025) / 0.05, 0, 1);
+      const rockN = tileNoise(u, v, 8, seed + 13, 4);
+      const pit = tileNoise(u, v, 24, seed + 41, 2);
+      const blockVar = hash2(col, row, 8, seed + 7) * 0.11;
+      const h = inBlock * (0.58 + rockN * 0.35 + pit * 0.12) + rockN * 0.1;
+      const base = inBlock > 0.2 ? (164 + blockVar * 130 + rockN * 30 + pit * 14) : (132 + rockN * 18);
+      return [h, base * 1.01, base * 0.98, base * 0.91, clamp(0.91 - rockN * 0.08 + (1 - inBlock) * 0.08, 0.74, 0.98)];
+    });
+  }
+  // Mediterranean troweled plaster + subtle micro-aggregate
+  return buildPbrMaps(S, 3.6, (u, v) => {
+    const trowel = tileNoise(u, v, 5, seed, 4);
+    const grit = tileNoise(u, v, 24, seed + 17, 2);
+    const speckle = (rnd() - 0.5) * 0.06;
+    const h = trowel * 0.65 + grit * 0.25 + speckle;
+    const shade = 1.0 + trowel * 0.055 + grit * 0.025 + speckle * 0.4;
+    return [h, 224 * shade, 220 * shade, 211 * shade, clamp(0.9 - trowel * 0.05, 0.78, 0.96)];
+  });
+}
+
+function brushedMetalMaps(seed) {
+  const S = 256;
+  return buildPbrMaps(S, 1.8, (u, v) => {
+    const streak = tileNoise(u * 0.25, v * 4, 16, seed, 3);
+    const h = streak * 0.35;
+    const c = 160 + streak * 14;
+    return [h, c * 0.96, c * 1.0, c * 1.01, clamp(0.35 - streak * 0.07, 0.22, 0.48)];
+  });
 }
 
 export function makeArchitecturalMaterials() {
@@ -53,17 +199,19 @@ export function makeArchitecturalMaterials() {
   const fabric = surface('fabric', 418);
   const tile = surface('tile', 206);
   const timber = surface('wood', 531);
+  const stone = surface('stone', 733);
+  const brush = brushedMetalMaps(311);
   return {
-    plaster: new THREE.MeshStandardMaterial({ ...plaster, color: 0xffffff, roughness: .92, bumpScale: .012 }),
-    fabric: new THREE.MeshStandardMaterial({ ...fabric, color: 0xf6f3e8, roughness: .93, bumpScale: .007, side: THREE.DoubleSide }),
-    tile: new THREE.MeshStandardMaterial({ ...tile, color: 0xffffff, roughness: .87, bumpScale: .027 }),
-    wood: new THREE.MeshStandardMaterial({ ...timber, color: 0xf5e8d1, roughness: .76, bumpScale: .018 }),
-    trim: new THREE.MeshStandardMaterial({ color: 0xd3cebd, roughness: .79 }),
-    stone: new THREE.MeshStandardMaterial({ ...plaster, color: 0x989484, roughness: .96, bumpScale: .035 }),
-    aluminum: new THREE.MeshStandardMaterial({ color: 0x9dabae, roughness: .37, metalness: .82 }),
-    charcoal: new THREE.MeshStandardMaterial({ color: 0x292d2e, roughness: .66, metalness: .35 }),
-    glazing: new THREE.MeshPhysicalMaterial({ color: 0x263a43, roughness: .17, metalness: .45, clearcoat: .8, clearcoatRoughness: .12 }),
-    warmGlass: new THREE.MeshStandardMaterial({ color: 0x4b4d44, roughness: .26, metalness: .28, emissive: 0xffc98b, emissiveIntensity: 0 }),
-    shutter: new THREE.MeshStandardMaterial({ color: 0x526861, roughness: .83 }),
+    plaster: new THREE.MeshStandardMaterial({ ...plaster, color: 0xffffff, roughness: 1.0, normalScale: new THREE.Vector2(0.45, 0.45) }),
+    fabric: new THREE.MeshStandardMaterial({ ...fabric, color: 0xfaf7ee, roughness: 1.0, normalScale: new THREE.Vector2(0.6, 0.6), side: THREE.DoubleSide }),
+    tile: new THREE.MeshStandardMaterial({ ...tile, color: 0xffffff, roughness: 1.0, normalScale: new THREE.Vector2(0.85, 0.85) }),
+    wood: new THREE.MeshStandardMaterial({ ...timber, color: 0xf6ead6, roughness: 1.0, normalScale: new THREE.Vector2(0.75, 0.75) }),
+    trim: new THREE.MeshStandardMaterial({ normalMap: plaster.normalMap, roughnessMap: plaster.roughnessMap, color: 0xd3cebd, roughness: 0.86, normalScale: new THREE.Vector2(0.28, 0.28) }),
+    stone: new THREE.MeshStandardMaterial({ ...stone, color: 0xd4cfc0, roughness: 1.0, normalScale: new THREE.Vector2(0.9, 0.9) }),
+    aluminum: new THREE.MeshStandardMaterial({ normalMap: brush.normalMap, roughnessMap: brush.roughnessMap, color: 0xaab7ba, roughness: 1.0, metalness: 0.84, normalScale: new THREE.Vector2(0.25, 0.25) }),
+    charcoal: new THREE.MeshStandardMaterial({ normalMap: brush.normalMap, color: 0x2b3033, roughness: 0.64, metalness: 0.35, normalScale: new THREE.Vector2(0.2, 0.2) }),
+    glazing: new THREE.MeshPhysicalMaterial({ color: 0x263a43, roughness: 0.15, metalness: 0.45, clearcoat: 0.85, clearcoatRoughness: 0.1 }),
+    warmGlass: new THREE.MeshStandardMaterial({ color: 0x4b4d44, roughness: 0.24, metalness: 0.28, emissive: 0xffc98b, emissiveIntensity: 0 }),
+    shutter: new THREE.MeshStandardMaterial({ normalMap: timber.normalMap, roughnessMap: timber.roughnessMap, color: 0x566d66, roughness: 0.96, normalScale: new THREE.Vector2(0.5, 0.5) }),
   };
 }

@@ -35,12 +35,24 @@ export const TERRAIN_LAYERS = [
 ];
 let terrainArrays = null;
 
-async function packTerrainArrays(maxAnisotropy) {
+const TIER_RES = {
+  low: { terrainSize: 512, normalSize: 512, surfaceSize: 1024 },
+  medium: { terrainSize: 1024, normalSize: 1024, surfaceSize: 1024 },
+  high: { terrainSize: 2048, normalSize: 1024, surfaceSize: 2048 },
+  ultra: { terrainSize: 2048, normalSize: 2048, surfaceSize: 2048 },
+};
+
+async function packTerrainArrays(maxAnisotropy, tier) {
   // absolute: the worker resolves relative URLs against its own file in assets/
   const base = new URL(`${import.meta.env.BASE_URL}environment/surfaces/`, location.href).href;
-  const size = 1024,
-    normalSize = 512;
-  const layers = TERRAIN_LAYERS.map(({ id }) => ({ diff: `${base}${id}_diff_1k.jpg`, rough: `${base}${id}_rough_1k.jpg`, nor: `${base}${id}_nor_gl_1k.jpg`, disp: `${base}${id}_disp_1k.jpg` }));
+  const size = tier.terrainSize;
+  const normalSize = tier.normalSize;
+  const layers = TERRAIN_LAYERS.map(({ id }) => ({
+    diff: `${base}${id}_diff_2k.jpg`,
+    rough: `${base}${id}_rough_2k.jpg`,
+    nor: `${base}${id}_nor_gl_2k.jpg`,
+    disp: `${base}${id}_disp_2k.jpg`,
+  }));
   let worker;
   try {
     worker = await openWorker(
@@ -67,7 +79,7 @@ async function packTerrainArrays(maxAnisotropy) {
         t.minFilter = THREE.LinearMipmapLinearFilter;
         t.magFilter = THREE.LinearFilter;
         t.generateMipmaps = true;
-        t.anisotropy = Math.min(8, maxAnisotropy);
+        t.anisotropy = Math.min(16, Math.max(1, maxAnisotropy));
         t.needsUpdate = true;
         return t;
       };
@@ -89,15 +101,29 @@ export function getTerrainArrays() {
   return terrainArrays;
 }
 
+async function loadSizedTexture(loader, url, size) {
+  if (size >= 2048 || typeof createImageBitmap !== 'function') return loader.loadAsync(url);
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status} loading ${url}`);
+  const blob = await res.blob();
+  const bmp = await createImageBitmap(blob, { resizeWidth: size, resizeHeight: size, resizeQuality: 'high', colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  canvas.getContext('2d').drawImage(bmp, 0, 0, size, size);
+  bmp.close();
+  return new THREE.CanvasTexture(canvas);
+}
+
 // Call once before constructing the world. Each set fails independently, so a
 // missing road texture does not prevent terrain maps from loading (or vice versa).
-export function preloadSurfaceAssets(maxAnisotropy = 8) {
+export function preloadSurfaceAssets(maxAnisotropy = 8, quality = 'high') {
   if (loading) return loading;
+  const tier = TIER_RES[quality] || TIER_RES.high;
   const loader = new THREE.TextureLoader();
   const base = `${import.meta.env.BASE_URL}environment/surfaces/`;
-  const anisotropy = Math.min(8, Math.max(1, maxAnisotropy));
+  const anisotropy = Math.min(16, Math.max(1, maxAnisotropy));
   const loadMap = async (id, suffix, colorSpace) => {
-    const texture = await loader.loadAsync(`${base}${id}_${suffix}_1k.jpg`);
+    const texture = await loadSizedTexture(loader, `${base}${id}_${suffix}_2k.jpg`, tier.surfaceSize);
     texture.name = `${id}:${suffix}`;
     texture.colorSpace = colorSpace;
     texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
@@ -108,7 +134,7 @@ export function preloadSurfaceAssets(maxAnisotropy = 8) {
     texture.needsUpdate = true;
     return texture;
   };
-  const arrays = packTerrainArrays(maxAnisotropy).then((a) => (terrainArrays = a));
+  const arrays = packTerrainArrays(maxAnisotropy, tier).then((a) => (terrainArrays = a));
   loading = Promise.all(Object.entries(definitions).map(async ([role, definition]) => {
     const wanted = definition.maps || ['diff', 'nor_gl', 'rough'];
     const results = await Promise.allSettled(wanted.map((m) => loadMap(definition.id, m, m === 'diff' ? THREE.SRGBColorSpace : THREE.NoColorSpace)));

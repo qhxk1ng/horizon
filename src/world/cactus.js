@@ -2,8 +2,9 @@
 // LODs; close plants add actual spines and distant plants keep the skin detail.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { mulberry32 } from '../core/math.js';
+import { mulberry32, clamp } from '../core/math.js';
 import { softWeather } from './weather-surface.js';
+import { getMaxAnisotropy } from './textures.js';
 
 const TAU = Math.PI * 2;
 
@@ -131,30 +132,44 @@ export function buildCactus(seed, lod = 0) {
 }
 
 export function makeCactusMaterials() {
-  const size = 128, colors = new Uint8Array(size * size * 4), relief = colors.slice();
+  const size = 512, colors = new Uint8Array(size * size * 4), relief = new Float32Array(size * size), norm = new Uint8Array(size * size * 4);
   const rnd = mulberry32(7319);
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     const u = x / size, v = y / size, i = (y * size + x) * 4;
-    const ridge = Math.cos(u * TAU) * 0.09;
-    const noise = (rnd() - 0.5) * 0.045 + Math.sin(u * 53 + v * 29) * 0.018;
+    const ridge = Math.cos(u * TAU) * 0.095;
+    const pleats = Math.sin(v * TAU * 6 + Math.cos(u * TAU) * 0.6) * 0.014;
+    const noise = (rnd() - 0.5) * 0.04 + Math.sin(u * 67 + v * 41) * 0.016;
     const dx = Math.min(u, 1 - u), dy = Math.min(v, 1 - v);
-    const dot = Math.exp(-(dx * dx / 0.0016 + dy * dy / 0.0025));
-    const c = new THREE.Color().setRGB(0.21 + ridge * 0.4 + noise, 0.31 + ridge * 0.65 + noise, 0.17 + ridge * 0.5 + noise);
+    const dot = Math.exp(-(dx * dx / 0.0014 + dy * dy / 0.0022));
+    const c = new THREE.Color().setRGB(0.21 + ridge * 0.4 + noise + pleats, 0.31 + ridge * 0.65 + noise + pleats, 0.17 + ridge * 0.5 + noise + pleats);
     c.lerp(new THREE.Color(0.49, 0.39, 0.23), dot * 0.9).convertLinearToSRGB();
     colors.set([c.r * 255, c.g * 255, c.b * 255, 255], i);
-    const height = Math.min(255, Math.max(0, 124 + ridge * 320 + noise * 180 + dot * 45));
-    relief.set([height, height, height, 255], i);
+    relief[y * size + x] = 0.5 + ridge * 1.4 + pleats * 2.2 + noise * 0.8 + dot * 0.35;
+  }
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size, yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size, xp = (x + 1) % size;
+      const nx = (relief[y * size + xm] - relief[y * size + xp]) * 5.0;
+      const ny = (relief[ym * size + x] - relief[yp * size + x]) * 5.0;
+      const l = Math.hypot(nx, ny, 1);
+      const i = (y * size + x) * 4;
+      norm[i] = clamp(Math.round((nx / l) * 127 + 128), 0, 255);
+      norm[i + 1] = clamp(Math.round((ny / l) * 127 + 128), 0, 255);
+      norm[i + 2] = clamp(Math.round((1 / l) * 127 + 128), 0, 255);
+      norm[i + 3] = 255;
+    }
   }
   const texture = (data, srgb) => {
     const t = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
     t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter;
-    t.generateMipmaps = true; t.anisotropy = 4;
+    t.generateMipmaps = true; t.anisotropy = Math.min(16, Math.max(1, getMaxAnisotropy()));
     t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.needsUpdate = true;
     return t;
   };
   return [
-    softWeather(new THREE.MeshStandardMaterial({ map: texture(colors, true), bumpMap: texture(relief, false), bumpScale: 0.012, vertexColors: true, roughness: 0.89, metalness: 0 })),
+    softWeather(new THREE.MeshStandardMaterial({ map: texture(colors, true), normalMap: texture(norm, false), normalScale: new THREE.Vector2(0.85, 0.85), vertexColors: true, roughness: 0.88, metalness: 0 })),
     softWeather(new THREE.MeshStandardMaterial({ color: 0xc7b387, vertexColors: true, roughness: 0.95, side: THREE.DoubleSide })),
   ];
 }

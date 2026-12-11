@@ -356,7 +356,7 @@ function rockMaterial() {
     color: 0xd6d2c8,
     map: surface.map,
     normalMap: surface.normalMap,
-    normalScale: new THREE.Vector2(0.55, 0.55),
+    normalScale: new THREE.Vector2(0.85, 0.85),
     roughnessMap: surface.roughnessMap,
     roughness: 1,
     metalness: 0,
@@ -406,11 +406,21 @@ export class Vegetation {
     const barkBirch = makeFoliageBark('birch');
     const barkPalm = makeFoliageBark('palm');
     const leafMat = (map, tint, wind) => {
-      const m = softWeather(new THREE.MeshStandardMaterial({ map, color: tint, alphaTest: 0.38, side: THREE.DoubleSide, roughness: 0.92, metalness: 0, alphaToCoverage: true }));
+      const m = softWeather(new THREE.MeshStandardMaterial({
+        map,
+        normalMap: map.userData?.normalMap || null,
+        normalScale: new THREE.Vector2(0.45, 0.45),
+        color: tint,
+        alphaTest: 0.38,
+        side: THREE.DoubleSide,
+        roughness: 0.9,
+        metalness: 0,
+        alphaToCoverage: true,
+      }));
       windify(m, wind, this.time);
       return m;
     };
-    const barkMat = (textures) => softWeather(new THREE.MeshStandardMaterial({ ...textures, bumpScale: 0.045, roughness: 0.98, metalness: 0 }));
+    const barkMat = (textures) => softWeather(new THREE.MeshStandardMaterial({ ...textures, normalScale: new THREE.Vector2(0.95, 0.95), roughness: 1, metalness: 0 }));
     this.materials = {
       broadleaf: [barkMat(barkOak), leafMat(leafBroad, 0xffffff, 0.018)],
       birch: [barkMat(barkBirch), leafMat(leafBirch, 0xf4f1da, 0.024)],

@@ -59,10 +59,10 @@ export class World {
     this.heightTex.wrapS = this.heightTex.wrapT = THREE.ClampToEdgeWrapping;
     this.heightTex.needsUpdate = true;
 
-    this.detailTex = makeDetailTexture(256);
+    this.detailTex = makeDetailTexture(512);
     this.terrain = new Terrain(data, this.hf, this.detailTex);
     this.scene.add(this.terrain.group);
-    this.water = new Water(this.heightTex, makeWaterNormals(256), WORLD.size);
+    this.water = new Water(this.heightTex, makeWaterNormals(512), WORLD.size);
     this.scene.add(this.water.mesh);
     this.roadMeshes = buildRoadMeshes(this.network, this.hf);
     this.scene.add(this.roadMeshes);

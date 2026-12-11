@@ -5,6 +5,7 @@
 // of shared materials therefore covers hundreds of differently painted buildings.
 import * as THREE from 'three';
 import { useFarShadow } from '../render/farshadow.js';
+import { getMaxAnisotropy } from './textures.js';
 
 export const FACADE = { GLASS: 0, MASONRY: 1, BRICK: 2, SIDING: 3, RIBBON: 4 };
 
@@ -27,6 +28,7 @@ const VERTEX_PARS = /* glsl */`
   attribute vec4 facade;
   varying vec4 vFacade;
   varying vec3 vFNormal;
+  varying vec3 vFWorldNormal;
   varying vec3 vFSeed;
   varying vec3 vFWorld;
 `;
@@ -37,6 +39,11 @@ const VERTEX_MAIN = /* glsl */`
     fOrigin = instanceMatrix[3].xyz;
   #endif
   vFNormal = normal;
+  mat3 fNrmMat = mat3(modelMatrix);
+  #ifdef USE_INSTANCING
+    fNrmMat = fNrmMat * mat3(instanceMatrix);
+  #endif
+  vFWorldNormal = normalize(fNrmMat * normal);
   vFSeed = fOrigin;
   if (facade.y > 0.0) {
     vFacade = facade;
@@ -64,6 +71,8 @@ function facadeFragment(kind, o) {
   float far = smoothstep(.06, .45, px);
   bool roof = vFNormal.y > .5, under = vFNormal.y < -.5;
   float pane = 0.0, fRough = .86, fMetal = 0.0, lit = 0.0;
+  vec2 fBump = vec2(0.0);
+  float wallGrain = fNoise(vec2(u * 4.5, y * 4.5) + vFSeed.xz) - 0.5;
   vec3 litCol = mix(vec3(1.0, .7, .42), vec3(.82, .9, 1.0), step(.72, fHash(vFSeed.xz + 1.9)));
   vec3 col = wallCol;
   // weathering: soft vertical streaks and a darker plinth line
@@ -76,17 +85,35 @@ function facadeFragment(kind, o) {
       float mortar = 1.0 - fBand(bf.x, .045, .955, fwidth(bp.x)) * fBand(bf.y, .13, .87, fwidth(bp.y));
       vec3 brick = wallCol * (.78 + .38 * fHash(floor(bp) + floor(vFSeed.xz)));
       vec3 bricked = mix(brick, vec3(.6, .58, .54), mortar * .75);
-      col *= mix(bricked / max(wallCol, vec3(.001)), vec3(.97), smoothstep(.015, .06, px));
+      float bVis = 1.0 - smoothstep(.015, .06, px);
+      col *= mix(bricked / max(wallCol, vec3(.001)), vec3(.97), 1.0 - bVis);
+      float bx = fBand(bf.x, .89, .97, fwidth(bp.x) * 1.2) - fBand(bf.x, .03, .11, fwidth(bp.x) * 1.2);
+      float by = fBand(bf.y, .75, .91, fwidth(bp.y) * 1.2) - fBand(bf.y, .09, .25, fwidth(bp.y) * 1.2);
+      fBump += (vec2(bx, by) * .36 + wallGrain * .12) * bVis;
     }` : ''}
   ${kind === FACADE.SIDING ? /* glsl */`
-    col *= mix(.8 + .2 * smoothstep(.0, .3, fract(y / .17)), .94, smoothstep(.02, .07, px));` : ''}
+    {
+      float sVis = 1.0 - smoothstep(.02, .07, px);
+      float sy = fract(y / .17);
+      col *= mix(.8 + .2 * smoothstep(.0, .3, sy), .94, 1.0 - sVis);
+      fBump.y += (-.16 + fBand(sy, .02, .22, fwidth(y / .17) * 1.2) * .55) * sVis;
+      fBump.x += wallGrain * .06 * sVis;
+    }` : ''}
   ${kind === FACADE.MASONRY ? /* glsl */`
-    if (bseed2 > .55) {
-      // dressed stone: staggered ashlar joints
-      vec2 sp = vec2(u / 1.15 + .5 * mod(floor(y / .55), 2.0), y / .55);
-      float joint = 1.0 - fBand(fract(sp.x), .02, .98, fwidth(sp.x)) * fBand(fract(sp.y), .04, .96, fwidth(sp.y));
-      col *= 1.0 - joint * .16 * (1.0 - smoothstep(.02, .08, px));
-      col *= .94 + .1 * fHash(floor(sp) + vFSeed.xz);
+    {
+      float mVis = 1.0 - smoothstep(.02, .08, px);
+      fBump += vec2(wallGrain, fNoise(vec2(u * 4.5 + 3.1, y * 4.5 + 1.7)) - .5) * .16 * mVis;
+      if (bseed2 > .55) {
+        // dressed stone: staggered ashlar joints
+        vec2 sp = vec2(u / 1.15 + .5 * mod(floor(y / .55), 2.0), y / .55);
+        vec2 sf = fract(sp);
+        float joint = 1.0 - fBand(sf.x, .02, .98, fwidth(sp.x)) * fBand(sf.y, .04, .96, fwidth(sp.y));
+        col *= 1.0 - joint * .16 * mVis;
+        col *= .94 + .1 * fHash(floor(sp) + vFSeed.xz);
+        float sx = fBand(sf.x, .95, .99, fwidth(sp.x) * 1.3) - fBand(sf.x, .01, .05, fwidth(sp.x) * 1.3);
+        float sy = fBand(sf.y, .92, .98, fwidth(sp.y) * 1.3) - fBand(sf.y, .02, .08, fwidth(sp.y) * 1.3);
+        fBump += vec2(sx, sy) * .3 * mVis;
+      }
     }` : ''}
   ${kind === FACADE.GLASS ? /* glsl */`
     {
@@ -108,6 +135,8 @@ function facadeFragment(kind, o) {
       col = mix(opaque, glass, pane);
       fRough = mix(.5, .03 + .14 * v, pane);
       fMetal = mix(.55, .9, pane);
+      vec2 paneWarp = vec2(v - .5, fHash(id * 2.31 + vFSeed.zx) - .5);
+      fBump = paneWarp * .055 * glassMask * (1.0 - far);
       lit = glassMask * step(.58, fHash(id * 1.37 + vFSeed.xz)) * (.3 + .7 * v * v);
     }` : ''}
   ${kind === FACADE.RIBBON ? /* glsl */`
@@ -118,13 +147,16 @@ function facadeFragment(kind, o) {
       float cy = y / fh, fy = fract(cy), idy = floor(cy);
       float band = fBand(fy, .34, .88, aa / fh) * fBand(u, pier, fw - pier, aa) * step(y, H - .5);
       float mullion = fBand(fract(u / 1.25), .03, .97, aa / 1.25);
-      float v = fHash(vec2(floor(u / 1.25), idy) + vFSeed.xz);
+      vec2 rid = vec2(floor(u / 1.25), idy);
+      float v = fHash(rid + vFSeed.xz);
       float blind = step(.45, v) * step(1.0 - (.25 + .5 * fHash(vec2(floor(u / 5.0), idy) + vFSeed.zx)), (fy - .34) / .54);
       vec3 glass = mix(vec3(.07, .085, .1), vec3(.62, .58, .5), blind * .8);
       pane = mix(band * mullion, .5, far);
       col = mix(col, glass, pane);
       fRough = mix(.85, mix(.06, .55, blind), pane);
       fMetal = mix(0.0, .6 * (1.0 - blind), pane);
+      vec2 ribWarp = vec2(v - .5, fHash(rid * 1.9 + vFSeed.zx) - .5);
+      fBump = mix(fBump, ribWarp * .05, band * mullion * (1.0 - far));
       lit = band * mullion * step(.5, fHash(vec2(floor(u / 3.0), idy) + vFSeed.xz * 1.3));
     }` : ''}
   ${kind === FACADE.MASONRY || kind === FACADE.BRICK || kind === FACADE.SIDING ? /* glsl */`
@@ -158,6 +190,7 @@ function facadeFragment(kind, o) {
       ${kind === FACADE.SIDING ? 'sill *= front ? 0.0 : 1.0; lintel *= front ? 0.0 : 1.0;' : ''}
       vec3 trim = ${kind === FACADE.SIDING ? 'mix(wallCol, vec3(.95, .93, .88), .75)' : kind === FACADE.BRICK ? 'vec3(.72, .68, .6)' : 'mix(wallCol, vec3(.9, .88, .82), .45)'};
       col = mix(col, trim, max(sill, lintel) * (1.0 - far));
+      fBump.y += (sill - lintel) * .28 * (1.0 - far);
       // glass: interiors, blinds and curtains differ per window
       float v = fHash(id + floor(vFSeed.xz)), v2 = fHash(id * 1.71 + vFSeed.zx);
       float wy = (fy - y0) / wh;
@@ -172,16 +205,19 @@ function facadeFragment(kind, o) {
       col = mix(col, glass, pane);
       fRough = mix(fRough, mix(.07, .6, blind), pane);
       fMetal = mix(0.0, .55 * (1.0 - blind), pane);
+      fBump = mix(fBump, vec2(v - .5, v2 - .5) * .04, pane * (1.0 - far));
       lit = win * step(${kind === FACADE.SIDING ? '.55' : '.62'}, v2) * (.25 + .75 * v * v);
     }` : ''}
   if (roof) {
     // tar-and-gravel or white membrane roofs
     float m = fHash(floor(vFSeed.xz * .25) + 3.3);
+    float gravelR = fNoise(vFWorld.xz * 2.4);
     col = mix(vec3(.36, .36, .35), vec3(.64, .63, .6), m) * (.82 + .3 * fNoise(vFWorld.xz * 1.7));
     col = mix(col, vec3(.78, .78, .76), step(.78, m));
     fRough = .93; fMetal = 0.0; pane = 0.0; lit = 0.0;
+    fBump = vec2(gravelR - .5, fNoise(vFWorld.xz * 2.4 + 3.7) - .5) * .25;
   }
-  if (under) { col *= .4; lit = 0.0; }
+  if (under) { col *= .4; lit = 0.0; fBump = vec2(0.0); }
   diffuseColor.rgb = col;
   vec3 fEmit = litCol * lit;
 `;
@@ -194,15 +230,23 @@ function patchFacade(mat, kind, options) {
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n${VERTEX_MAIN}`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
-        varying vec4 vFacade; varying vec3 vFNormal; varying vec3 vFSeed; varying vec3 vFWorld;
+        varying vec4 vFacade; varying vec3 vFNormal; varying vec3 vFWorldNormal; varying vec3 vFSeed; varying vec3 vFWorld;
         ${NO_COLOR}
         ${COMMON_GLSL}`)
       .replace('#include <color_fragment>', facadeFragment(kind, options))
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n roughnessFactor = fRough;')
       .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n metalnessFactor = fMetal;')
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        if (!under && (abs(fBump.x) + abs(fBump.y)) > 0.001) {
+          vec3 fn = normalize(vFWorldNormal);
+          vec3 fRef = abs(fn.y) > 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+          vec3 ft = normalize(cross(fRef, fn));
+          vec3 fb = cross(fn, ft);
+          normal = normalize(mat3(viewMatrix) * normalize(fn + ft * fBump.x + fb * fBump.y));
+        }`)
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n totalEmissiveRadiance *= fEmit;');
   };
-  mat.customProgramCacheKey = () => `sf-facade-${kind}-${options.floor}-${options.spandrel}-${options.lightFrames}-${options.bay}-v1`;
+  mat.customProgramCacheKey = () => `sf-facade-${kind}-${options.floor}-${options.spandrel}-${options.lightFrames}-${options.bay}-v2`;
 }
 
 export function facade(props, kind, options = {}) {
@@ -264,7 +308,7 @@ export class SignAtlas {
     if (alpha) this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     this.texture = new THREE.CanvasTexture(this.canvas);
     this.texture.colorSpace = THREE.SRGBColorSpace;
-    this.texture.anisotropy = 8;
+    this.texture.anisotropy = Math.min(16, Math.max(1, getMaxAnisotropy()));
     const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, map: this.texture, roughness: .55, emissive: 0xffffff, emissiveIntensity: .1, alphaTest: alpha ? .5 : 0, side: THREE.FrontSide });
     mat.onBeforeCompile = (shader) => {
       shader.fragmentShader = shader.fragmentShader
@@ -326,23 +370,43 @@ function pavingMaterial(brick, onRoad = false) {
       .replace('#include <color_fragment>', brick ? /* glsl */`
         vec2 bp = vec2(vPave.x / .2, vPave.y / .1);
         bp.x += .5 * mod(floor(bp.y), 2.0);
+        vec2 bpf = fract(bp);
         float px = fwidth(vPave.x);
-        float joint = 1.0 - fBand(fract(bp.x), .06, .94, fwidth(bp.x)) * fBand(fract(bp.y), .1, .9, fwidth(bp.y));
+        float pVis = 1.0 - smoothstep(.01, .05, px);
+        float joint = 1.0 - fBand(bpf.x, .06, .94, fwidth(bp.x)) * fBand(bpf.y, .1, .9, fwidth(bp.y));
         vec3 brick = vec3(.45, .22, .17) * (.78 + .34 * fHash(floor(bp)));
-        vec3 pave = mix(brick, vec3(.5, .47, .43), joint * .7 * (1.0 - smoothstep(.01, .05, px)));
+        vec3 pave = mix(brick, vec3(.5, .47, .43), joint * .7 * pVis);
         float edge = step(vPave.y, .55);
         pave = mix(pave, vec3(.62, .62, .6) * (.9 + .2 * fNoise(vPave * 3.0)), edge);
+        float pGrain = fNoise(vPaveWorld.xz * 7.5);
+        vec2 pBump = (vec2(fBand(bpf.x, .88, .96, fwidth(bp.x) * 1.2) - fBand(bpf.x, .04, .12, fwidth(bp.x) * 1.2), fBand(bpf.y, .8, .92, fwidth(bp.y) * 1.2) - fBand(bpf.y, .08, .2, fwidth(bp.y) * 1.2)) * (1.0 - edge) + vec2(pGrain - .5) * .12) * .28 * pVis;
         diffuseColor.rgb = pave * vColor.rgb;` : /* glsl */`
         vec2 sp = vec2(vPave.x / 1.5, vPave.y / 1.25);
+        vec2 spf = fract(sp);
         float px = fwidth(vPave.x);
-        float joint = 1.0 - fBand(fract(sp.x), .012, .988, fwidth(sp.x)) * fBand(fract(sp.y), .015, .985, fwidth(sp.y));
+        float pVis = 1.0 - smoothstep(.01, .05, px);
+        float joint = 1.0 - fBand(spf.x, .012, .988, fwidth(sp.x)) * fBand(spf.y, .015, .985, fwidth(sp.y));
         float slab = fHash(floor(sp) + floor(vPaveWorld.xz * .01));
         vec3 pave = vec3(.5, .49, .46) * (.88 + .14 * slab) * (.92 + .12 * fNoise(vPaveWorld.xz * 1.3));
         pave *= 1.0 - .12 * smoothstep(.5, .9, fNoise(vPaveWorld.xz * .35)) - .05 * smoothstep(.6, .95, fNoise(vPaveWorld.xz * 2.7));
-        pave *= 1.0 - joint * .28 * (1.0 - smoothstep(.01, .05, px));
-        diffuseColor.rgb = pave * vColor.rgb;`);
+        pave *= 1.0 - joint * .28 * pVis;
+        float pGrain = fNoise(vPaveWorld.xz * 6.5);
+        vec2 pBump = (vec2(fBand(spf.x, .97, .992, fwidth(sp.x) * 1.5) - fBand(spf.x, .008, .03, fwidth(sp.x) * 1.5), fBand(spf.y, .96, .99, fwidth(sp.y) * 1.5) - fBand(spf.y, .01, .04, fwidth(sp.y) * 1.5)) * .22 + vec2(pGrain - .5, fNoise(vPaveWorld.xz * 6.5 + 2.3) - .5) * .09) * pVis;
+        diffuseColor.rgb = pave * vColor.rgb;`)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n roughnessFactor = clamp(.86 + (pGrain - .5) * .14, .75, .97);')
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        if ((abs(pBump.x) + abs(pBump.y)) > 0.001) {
+          vec3 wpX = dFdx(vPaveWorld), wpY = dFdy(vPaveWorld);
+          vec2 uvX = dFdx(vPave), uvY = dFdy(vPave);
+          vec3 tU = wpX * uvY.y - wpY * uvX.y;
+          vec3 tV = wpY * uvX.x - wpX * uvY.x;
+          float tLen = max(length(tU), length(tV));
+          if (tLen > 1e-5) {
+            normal = normalize(normal + mat3(viewMatrix) * (normalize(tU) * pBump.x + normalize(tV) * pBump.y));
+          }
+        }`);
   };
-  mat.customProgramCacheKey = () => `sf-paving-${brick}-${onRoad}`;
+  mat.customProgramCacheKey = () => `sf-paving-${brick}-${onRoad}-v3`;
   return useFarShadow(mat);
 }
 
@@ -361,26 +425,34 @@ function groundMaterial(kind) {
         g = mix(g, vec3(.4, .36, .26), smoothstep(.72, .9, fNoise(vGWorld.xz * .9 + 4.0)) * .7);
         diffuseColor.rgb = g;` : /* glsl */`
         vec2 sp = vGWorld.xz / 1.6;
+        vec2 spf = fract(sp);
         float px = fwidth(sp.x);
-        float joint = 1.0 - fBand(fract(sp.x), .02, .98, fwidth(sp.x)) * fBand(fract(sp.y), .02, .98, fwidth(sp.y));
+        float gVis = 1.0 - smoothstep(.02, .1, px);
+        float joint = 1.0 - fBand(spf.x, .02, .98, fwidth(sp.x)) * fBand(spf.y, .02, .98, fwidth(sp.y));
         vec3 granite = vec3(.58, .565, .53) * (.86 + .18 * fHash(floor(sp))) * (.94 + .08 * fNoise(vGWorld.xz * 4.0));
-        diffuseColor.rgb = granite * (1.0 - joint * .25 * (1.0 - smoothstep(.02, .1, px)));`);
+        diffuseColor.rgb = granite * (1.0 - joint * .25 * gVis);`)
+      .replace('#include <normal_fragment_maps>', kind === 'lawn' ? '#include <normal_fragment_maps>' : /* glsl */`#include <normal_fragment_maps>
+        {
+          vec2 gx = vec2(fBand(spf.x, .96, .99, fwidth(sp.x) * 1.4) - fBand(spf.x, .01, .04, fwidth(sp.x) * 1.4), fBand(spf.y, .96, .99, fwidth(sp.y) * 1.4) - fBand(spf.y, .01, .04, fwidth(sp.y) * 1.4)) * .22 * gVis;
+          normal = normalize(normal + mat3(viewMatrix) * vec3(gx.x, 0.0, gx.y));
+        }`);
   };
-  mat.customProgramCacheKey = () => `sf-ground-${kind}`;
+  mat.customProgramCacheKey = () => `sf-ground-${kind}-v2`;
   return useFarShadow(mat);
 }
 
 function clockMaterial() {
   const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 256;
+  canvas.width = canvas.height = 512;
   const g = canvas.getContext('2d');
-  g.fillStyle = '#e9e2cf'; g.fillRect(0, 0, 256, 256);
-  g.translate(128, 128);
-  g.strokeStyle = '#2e3633'; g.lineWidth = 8; g.beginPath(); g.arc(0, 0, 118, 0, Math.PI * 2); g.stroke();
-  for (let k = 0; k < 12; k++) { const a = k * Math.PI / 6; g.lineWidth = k % 3 ? 4 : 9; g.beginPath(); g.moveTo(Math.sin(a) * 92, -Math.cos(a) * 92); g.lineTo(Math.sin(a) * 110, -Math.cos(a) * 110); g.stroke(); }
+  g.fillStyle = '#e9e2cf'; g.fillRect(0, 0, 512, 512);
+  g.translate(256, 256);
+  g.strokeStyle = '#2e3633'; g.lineWidth = 16; g.beginPath(); g.arc(0, 0, 236, 0, Math.PI * 2); g.stroke();
+  for (let k = 0; k < 12; k++) { const a = k * Math.PI / 6; g.lineWidth = k % 3 ? 8 : 18; g.beginPath(); g.moveTo(Math.sin(a) * 184, -Math.cos(a) * 184); g.lineTo(Math.sin(a) * 220, -Math.cos(a) * 220); g.stroke(); }
   g.lineCap = 'round';
-  for (const [a, l, w] of [[-1.1, 58, 9], [.55, 88, 6]]) { g.lineWidth = w; g.beginPath(); g.moveTo(0, 0); g.lineTo(Math.sin(a) * l, -Math.cos(a) * l); g.stroke(); }
+  for (const [a, l, w] of [[-1.1, 116, 18], [.55, 176, 12]]) { g.lineWidth = w; g.beginPath(); g.moveTo(0, 0); g.lineTo(Math.sin(a) * l, -Math.cos(a) * l); g.stroke(); }
   const map = new THREE.CanvasTexture(canvas); map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = Math.min(16, Math.max(1, getMaxAnisotropy()));
   return new THREE.MeshStandardMaterial({ map, emissiveMap: map, emissive: 0xffffff, emissiveIntensity: .05, roughness: .6 });
 }
 

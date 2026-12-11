@@ -610,22 +610,46 @@ export class Props {
     // with protruding frames, sills and shutters that respond to the sunlight.
     for (const [style, list] of byStyle) {
       const mat = A.plaster.clone();
+      const plasterNormal = A.plaster.normalMap;
+      const plasterRough = A.plaster.roughnessMap;
+      mat.bumpMap = null;
+      mat.normalMap = null;
+      mat.roughnessMap = null;
+      mat.roughness = 0.92;
       mat.onBeforeCompile = (sh) => {
+        sh.uniforms.uPlasterNormal = { value: plasterNormal };
+        sh.uniforms.uPlasterRough = { value: plasterRough };
         sh.vertexShader = sh.vertexShader
           .replace('#include <common>', '#include <common>\nvarying vec3 vBP;\nvarying vec3 vBN;')
           .replace('#include <begin_vertex>', '#include <begin_vertex>\nvec4 bw = modelMatrix * instanceMatrix * vec4( transformed, 1.0 );\nvBP = bw.xyz;\nvBN = normalize( mat3( modelMatrix * instanceMatrix ) * normal );');
         sh.fragmentShader = sh.fragmentShader
-          .replace('#include <common>', '#include <common>\nvarying vec3 vBP;\nvarying vec3 vBN;')
+          .replace('#include <common>', '#include <common>\nuniform sampler2D uPlasterNormal;\nuniform sampler2D uPlasterRough;\nvarying vec3 vBP;\nvarying vec3 vBN;')
           .replace(
             '#include <map_fragment>',
-            `vec2 fuv = abs( vBN.x ) > 0.5 ? vec2( vBP.z, vBP.y ) : vec2( vBP.x, vBP.y );
+            `vec2 fuv = abs( vBN.y ) > 0.5 ? vBP.xz : abs( vBN.x ) > 0.5 ? vec2( vBP.z, vBP.y ) : vec2( vBP.x, vBP.y );
              vec4 fc = texture2D( map, fuv * 0.55 );
              diffuseColor *= fc;`
+          )
+          .replace(
+            '#include <roughnessmap_fragment>',
+            `#include <roughnessmap_fragment>
+             roughnessFactor = clamp( texture2D( uPlasterRough, fuv * 0.55 ).g, 0.72, 0.98 );`
+          )
+          .replace(
+            '#include <normal_fragment_maps>',
+            `#include <normal_fragment_maps>
+             {
+               vec3 wn = normalize( vBN );
+               vec3 upRef = abs( wn.y ) > 0.9 ? vec3( 0.0, 0.0, 1.0 ) : vec3( 0.0, 1.0, 0.0 );
+               vec3 t = normalize( cross( upRef, wn ) );
+               vec3 b = cross( wn, t );
+               vec3 pn = texture2D( uPlasterNormal, fuv * 0.55 ).xyz * 2.0 - 1.0;
+               pn.xy *= 0.45;
+               normal = normalize( mat3( viewMatrix ) * normalize( t * pn.x + b * pn.y + wn * pn.z ) );
+             }`
           );
       };
-      // Bump UVs on the unit box would stretch differently on each instance;
-      // its fine plaster colour variation and the real relief do the work here.
-      mat.bumpMap = null;
+      mat.customProgramCacheKey = () => 'town-plaster-pbr-v1';
       const mats = list.map((b) => mat4(b.x, b.y, b.z, 0, b.hw * 2, b.hgt + .15, b.hd * 2));
       const im = instanced(boxGeo, mat, mats);
       list.forEach((b, i) => im.setColorAt(i, new THREE.Color(b.col)));

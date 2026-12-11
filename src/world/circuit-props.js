@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ISLANDS, local, toWorld } from './regions.js';
-import { makeTextTexture } from './textures.js';
+import { makeTextTexture, getMaxAnisotropy } from './textures.js';
 import { mulberry32, smoothstep } from '../core/math.js';
 
 const _m = new THREE.Matrix4();
@@ -21,7 +21,7 @@ function canvasTex(w, h, draw, repeat = false) {
   draw(c.getContext('2d'), w, h);
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 8;
+  t.anisotropy = Math.min(16, Math.max(1, getMaxAnisotropy()));
   if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
   return t;
 }
@@ -100,36 +100,63 @@ export function buildCircuit(props, data) {
     P = track.pts;
 
   // ---------------------------------------------------------------- materials
-  const beltTex = canvasTex(256, 64, (g, w, hh) => {
-    g.fillStyle = '#141416';
+  const beltTex = canvasTex(1024, 256, (g, w, hh) => {
+    g.fillStyle = '#151619';
     g.fillRect(0, 0, w, hh);
-    // conveyor-belt facing with bolt rows and sponsor bands
-    g.fillStyle = '#1d1e21';
-    for (let y = 6; y < hh; y += 14) g.fillRect(0, y, w, 2);
-    g.fillStyle = '#5a5c60';
-    for (let x = 8; x < w; x += 32) for (let y = 10; y < hh; y += 22) g.fillRect(x, y, 3, 3);
+    // Stacked conveyor-belted tyre courses + tread ribs + steel bolt plates
+    for (let row = 0; row < 4; row++) {
+      const y0 = row * (hh / 4);
+      const grd = g.createLinearGradient(0, y0, 0, y0 + hh / 4);
+      grd.addColorStop(0, '#0d0e10');
+      grd.addColorStop(0.25, '#25272b');
+      grd.addColorStop(0.65, '#1a1b1f');
+      grd.addColorStop(1, '#0b0c0e');
+      g.fillStyle = grd;
+      g.fillRect(0, y0, w, hh / 4);
+      for (let x = 0; x < w; x += 28) {
+        g.fillStyle = 'rgba(0,0,0,0.28)';
+        g.fillRect(x, y0 + 8, 5, hh / 4 - 16);
+      }
+    }
+    for (let x = 32; x < w; x += 128) for (let y = 32; y < hh; y += 88) {
+      g.fillStyle = '#5f636a';
+      g.beginPath(); g.arc(x, y, 7, 0, Math.PI * 2); g.fill();
+    }
   }, true);
-  const tyreWallMat = new THREE.MeshStandardMaterial({ map: beltTex, roughness: 0.82 });
+  const beltNormData = new Uint8Array(1024 * 256 * 4);
+  for (let y = 0; y < 256; y++) for (let x = 0; x < 1024; x++) {
+    const ny = Math.round(128 + Math.cos(((y % 64) / 64) * Math.PI * 2) * 58);
+    const nx = Math.round(128 + ((x % 28) < 5 ? -38 : 12));
+    const i = (y * 1024 + x) * 4;
+    beltNormData[i] = nx; beltNormData[i + 1] = ny; beltNormData[i + 2] = 240; beltNormData[i + 3] = 255;
+  }
+  const beltNormal = new THREE.DataTexture(beltNormData, 1024, 256, THREE.RGBAFormat);
+  beltNormal.wrapS = beltNormal.wrapT = THREE.RepeatWrapping;
+  beltNormal.minFilter = THREE.LinearMipmapLinearFilter;
+  beltNormal.generateMipmaps = true;
+  beltNormal.anisotropy = beltTex.anisotropy;
+  beltNormal.needsUpdate = true;
+  const tyreWallMat = new THREE.MeshStandardMaterial({ map: beltTex, normalMap: beltNormal, normalScale: new THREE.Vector2(0.7, 0.7), roughness: 0.84 });
   const sponsorColors = ['#e8112d', '#f4f4f0', '#1f5fff', '#ffd21f', '#ff2d87'];
-  const bandTex = canvasTex(1024, 64, (g, w, hh) => {
+  const bandTex = canvasTex(2048, 128, (g, w, hh) => {
     const names = ['HORIZON', 'ISLA TYRES', 'PULSE', 'VELOCE OIL', 'AUTÓDROMO', 'NOVA FUEL'];
     for (let k = 0; k < 6; k++) {
       g.fillStyle = sponsorColors[k % sponsorColors.length];
       g.fillRect((k * w) / 6, 0, w / 6, hh);
       g.fillStyle = k % 5 === 1 || k % 5 === 3 ? '#15161a' : '#ffffff';
-      g.font = '800 italic 38px "Barlow Condensed", sans-serif';
+      g.font = '800 italic 76px "Barlow Condensed", sans-serif';
       g.textAlign = 'center';
       g.textBaseline = 'middle';
-      g.fillText(names[k], ((k + 0.5) * w) / 6, hh / 2 + 2);
+      g.fillText(names[k], ((k + 0.5) * w) / 6, hh / 2 + 4);
     }
   }, true);
   const bandMat = new THREE.MeshStandardMaterial({ map: bandTex, roughness: 0.55, side: THREE.DoubleSide });
   const concrete = new THREE.MeshStandardMaterial({ color: 0xc9c6bd, roughness: 0.9 });
-  const fenceTex = canvasTex(64, 64, (g, w) => {
+  const fenceTex = canvasTex(256, 256, (g, w) => {
     g.clearRect(0, 0, w, w);
     g.strokeStyle = 'rgba(190,196,200,0.95)';
-    g.lineWidth = 2;
-    for (let k = -w; k < w * 2; k += 12) {
+    g.lineWidth = 6;
+    for (let k = -w; k < w * 2; k += 48) {
       g.beginPath();
       g.moveTo(k, 0);
       g.lineTo(k + w, w);

@@ -4,7 +4,10 @@ import { SimplexNoise, mulberry32, clamp } from '../core/math.js';
 
 let maxAniso = 8;
 export function setMaxAnisotropy(a) {
-  maxAniso = a;
+  maxAniso = Math.min(16, Math.max(1, a));
+}
+export function getMaxAnisotropy() {
+  return maxAniso;
 }
 
 function canvas(w, h) {
@@ -63,7 +66,7 @@ function tileNoise(_n, u, v, freq, seed = 1) {
 }
 
 // RGBA detail noise for terrain (R: large, G: medium, B: fine, A: grass streaks)
-export function makeDetailTexture(size = 256) {
+export function makeDetailTexture(size = 512) {
   const n = new SimplexNoise(mulberry32(4242));
   const data = new Uint8Array(size * size * 4);
   for (let y = 0; y < size; y++)
@@ -73,8 +76,8 @@ export function makeDetailTexture(size = 256) {
       const i = (y * size + x) * 4;
       const r = tileNoise(n, u, v, 4, 3) * 0.7 + tileNoise(n, u, v, 9, 5) * 0.3;
       const g = tileNoise(n, u, v, 12, 7) * 0.6 + tileNoise(n, u, v, 24, 11) * 0.4;
-      const b = tileNoise(n, u, v, 32, 13) * 0.5 + (hashf(x, y) - 0.5) * 0.9;
-      const a = tileNoise(n, u, v, 40, 19) * 0.5 + tileNoise(n, u, v, 64, 23) * 0.5;
+      const b = tileNoise(n, u, v, 36, 13) * 0.5 + (hashf(x, y) - 0.5) * 0.9;
+      const a = tileNoise(n, u, v, 44, 19) * 0.5 + tileNoise(n, u, v, 72, 23) * 0.5;
       data[i] = clamp(128 + r * 150, 0, 255);
       data[i + 1] = clamp(128 + g * 150, 0, 255);
       data[i + 2] = clamp(128 + b * 150, 0, 255);
@@ -91,14 +94,14 @@ function hashf(x, y) {
 }
 
 // Tileable normal map for water ripples
-export function makeWaterNormals(size = 256) {
+export function makeWaterNormals(size = 512) {
   const n = new SimplexNoise(mulberry32(777));
   const hts = new Float32Array(size * size);
   for (let y = 0; y < size; y++)
     for (let x = 0; x < size; x++) {
       const u = x / size,
         v = y / size;
-      hts[y * size + x] = tileNoise(n, u, v, 6, 31) * 0.5 + tileNoise(n, u, v, 13, 37) * 0.3 + tileNoise(n, u, v, 27, 41) * 0.2;
+      hts[y * size + x] = tileNoise(n, u, v, 6, 31) * 0.45 + tileNoise(n, u, v, 14, 37) * 0.28 + tileNoise(n, u, v, 29, 41) * 0.17 + tileNoise(n, u, v, 53, 47) * 0.1;
     }
   const data = new Uint8Array(size * size * 4);
   for (let y = 0; y < size; y++)
@@ -107,8 +110,8 @@ export function makeWaterNormals(size = 256) {
         hr = hts[y * size + ((x + 1) % size)];
       const hd = hts[((y - 1 + size) % size) * size + x],
         hu = hts[((y + 1) % size) * size + x];
-      let nx = (hl - hr) * 6,
-        ny = (hd - hu) * 6,
+      let nx = (hl - hr) * 7.5,
+        ny = (hd - hu) * 7.5,
         nz = 1;
       const l = Math.hypot(nx, ny, nz);
       const i = (y * size + x) * 4;
@@ -125,8 +128,8 @@ export function makeWaterNormals(size = 256) {
 // two wheel tracks are compacted and darker, loose stones pile up between and beside
 // them), G grass (the edges and a thin centre strip).
 export function makeDirtRoadMask() {
-  const W = 128,
-    H = 512;
+  const W = 256,
+    H = 1024;
   const n = new SimplexNoise(mulberry32(9127));
   const data = new Uint8Array(W * H * 4);
   for (let y = 0; y < H; y++)
@@ -137,9 +140,9 @@ export function makeDirtRoadMask() {
       const wob = tileNoise(n, 0.5, v, 6, 3) * 0.035;
       const ruts = Math.exp(-(((u - 0.3 - wob) / 0.06) ** 2)) + Math.exp(-(((u - 0.7 - wob) / 0.06) ** 2));
       const ridge = Math.exp(-(((u - 0.5 - wob) / 0.08) ** 2)) + Math.exp(-(((Math.abs(u - 0.5) - 0.47) / 0.05) ** 2));
-      const big = tileNoise(n, u * 0.5, v, 5, 7);
+      const big = tileNoise(n, u * 0.5, v, 6, 7);
       const fine = hashf(x, y) - 0.5;
-      data[i] = clamp(128 * (1 - ruts * 0.2 + ridge * 0.1 + big * 0.12 + fine * 0.06), 0, 255);
+      data[i] = clamp(128 * (1 - ruts * 0.22 + ridge * 0.12 + big * 0.14 + fine * 0.08), 0, 255);
       const edge = Math.min(u, 1 - u);
       const grass = clamp(1 - edge / (0.07 + 0.05 * (big + 0.5)), 0, 1) + clamp((0.05 - Math.abs(u - 0.5 - wob)) / 0.05, 0, 1) * clamp(0.3 + big, 0, 1);
       data[i + 1] = clamp(grass * 255, 0, 255);
@@ -152,22 +155,26 @@ export function makeDirtRoadMask() {
 
 // Road surface textures: u across the road (0..1), v along (repeats every `len` metres)
 export function makeRoadTexture(kind) {
-  const W = 512,
-    H = 1024;
+  const BW = 512,
+    BH = 1024;
+  const W = 1024,
+    H = 2048;
+  const baseCanvas = canvas(BW, BH);
+  const bg = baseCanvas.getContext('2d');
   const c = canvas(W, H);
   const g = c.getContext('2d');
   const rnd = mulberry32(kind.length * 977 + 13);
   const n = new SimplexNoise(mulberry32(kind.length * 31 + 5));
-  const img = g.createImageData(W, H);
+  const img = bg.createImageData(BW, BH);
   const d = img.data;
   const dirt = kind === 'dirt';
   const runway = kind === 'runway';
   const track = kind === 'track';
-  for (let y = 0; y < H; y++)
-    for (let x = 0; x < W; x++) {
-      const u = x / W,
-        v = y / H;
-      const i = (y * W + x) * 4;
+  for (let y = 0; y < BH; y++)
+    for (let x = 0; x < BW; x++) {
+      const u = x / BW,
+        v = y / BH;
+      const i = (y * BW + x) * 4;
       let base, r, gg, b;
       if (dirt) {
         const big = tileNoise(n, u * 0.5, v, 6);
@@ -195,7 +202,7 @@ export function makeRoadTexture(kind) {
           for (let l = 0; l < lanes; l++) {
             const lc = (l + 0.5) / lanes;
             const off = 0.23 / lanes;
-            base -= 0.03 * (Math.exp(-Math.pow((u - lc + off) / (0.05 / lanes), 2)) + Math.exp(-Math.pow((u - lc - off) / (0.05 / lanes), 2)));
+            base -= 0.035 * (Math.exp(-Math.pow((u - lc + off) / (0.05 / lanes), 2)) + Math.exp(-Math.pow((u - lc - off) / (0.05 / lanes), 2)));
           }
         }
         r = gg = b = base * 255;
@@ -206,27 +213,31 @@ export function makeRoadTexture(kind) {
       d[i + 2] = clamp(b, 0, 255);
       d[i + 3] = 255;
     }
-  g.putImageData(img, 0, 0);
+  bg.putImageData(img, 0, 0);
+  g.drawImage(baseCanvas, 0, 0, W, H);
   if (!dirt) {
-    // cracks
-    g.strokeStyle = 'rgba(10,10,10,0.35)';
-    g.lineWidth = 1.2;
-    for (let k = 0; k < (track ? 0 : 14); k++) {
+    // subtle weathered crack hairlines and branched tar repairs at high resolution
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    for (let k = 0; k < (track ? 0 : 18); k++) {
       let x = rnd() * W,
         y = rnd() * H;
+      g.strokeStyle = `rgba(10,11,13,${0.26 + rnd() * 0.14})`;
+      g.lineWidth = 1.4 + rnd() * 0.8;
       g.beginPath();
       g.moveTo(x, y);
-      for (let s = 0; s < 8; s++) {
-        x += (rnd() - 0.5) * 30;
-        y += (rnd() - 0.3) * 40;
+      for (let s = 0; s < 10; s++) {
+        x += (rnd() - 0.5) * 46;
+        y += (rnd() - 0.3) * 68;
         g.lineTo(x, y);
       }
       g.stroke();
     }
-    // tar patches
-    for (let k = 0; k < (track ? 0 : 5); k++) {
-      g.fillStyle = `rgba(20,20,22,${0.15 + rnd() * 0.2})`;
-      g.fillRect(rnd() * W, rnd() * H, 20 + rnd() * 90, 20 + rnd() * 140);
+    // tar patches (softened edges)
+    for (let k = 0; k < (track ? 0 : 6); k++) {
+      const px = rnd() * W, py = rnd() * H, pw = 36 + rnd() * 140, ph = 40 + rnd() * 220;
+      g.fillStyle = `rgba(18,19,21,${0.12 + rnd() * 0.16})`;
+      g.fillRect(px, py, pw, ph);
     }
     const line = (u, w, color, dash) => {
       g.fillStyle = color;
@@ -260,16 +271,11 @@ export function makeRoadTexture(kind) {
       line(0.98, 0.012, white);
       line(0.5, 0.012, white, [H * 0.45, H * 0.55]);
     }
-    // grime on lines
-    const gi = g.getImageData(0, 0, W, H);
-    const dd = gi.data;
-    for (let i = 0; i < dd.length; i += 4) {
-      const f = 0.9 + (hashf(i, 7) - 0.5) * 0.18;
-      dd[i] *= f;
-      dd[i + 1] *= f;
-      dd[i + 2] *= f;
+    // subtle paint distress / tyre abrasion speckles along stripes
+    for (let k = 0; k < 2200; k++) {
+      g.fillStyle = rnd() > 0.45 ? `rgba(42,43,45,${0.06 + rnd() * 0.14})` : `rgba(220,220,214,${0.04 + rnd() * 0.06})`;
+      g.fillRect(rnd() * W, rnd() * H, 1 + rnd() * 3, 2 + rnd() * 8);
     }
-    g.putImageData(gi, 0, 0);
   }
   const tex = new THREE.CanvasTexture(c);
   return finish(tex);
@@ -347,7 +353,7 @@ function bleedToDataTexture(c) {
 
 // Leaf cluster card for trees (alpha-tested). Clumpy, with gaps, lighter on top.
 export function makeLeafTexture(kind = 'broad') {
-  const S = 256;
+  const S = 512;
   const c = canvas(S, S);
   const g = c.getContext('2d');
   const rnd = mulberry32(kind === 'broad' ? 11 : kind === 'pine' ? 12 : kind === 'birch' ? 14 : 13);
@@ -358,13 +364,13 @@ export function makeLeafTexture(kind = 'broad') {
       const x0 = S * (0.12 + rnd() * 0.1),
         y0 = S * (0.2 + b * 0.15);
       const len = S * (0.6 + rnd() * 0.25);
-      for (let k = 0; k < 160; k++) {
-        const t = k / 160;
+      for (let k = 0; k < 220; k++) {
+        const t = k / 220;
         const x = x0 + t * len,
           y = y0 + t * t * S * 0.12;
         const shade = 0.55 + rnd() * 0.5;
         g.strokeStyle = `rgb(${34 * shade},${72 * shade},${38 * shade})`;
-        g.lineWidth = 1.6;
+        g.lineWidth = 2.4;
         const nl = (1 - t * 0.6) * S * 0.09;
         for (const sd of [-1, 1]) {
           g.beginPath();
@@ -376,20 +382,20 @@ export function makeLeafTexture(kind = 'broad') {
     }
   } else if (kind === 'palm') {
     g.strokeStyle = 'rgb(96,90,44)';
-    g.lineWidth = 3;
+    g.lineWidth = 6;
     g.beginPath();
-    g.moveTo(4, S / 2);
-    g.quadraticCurveTo(S / 2, S / 2 - 6, S - 4, S / 2 + 6);
+    g.moveTo(8, S / 2);
+    g.quadraticCurveTo(S / 2, S / 2 - 12, S - 8, S / 2 + 12);
     g.stroke();
-    for (let k = 0; k < 64; k++) {
-      const t = k / 64;
-      const x = 6 + t * (S - 12);
-      const y = S / 2 - 6 * Math.sin(t * Math.PI) + t * 6;
-      const len = (1 - Math.pow(Math.abs(t - 0.4) * 1.5, 2)) * 118 + 8;
+    for (let k = 0; k < 72; k++) {
+      const t = k / 72;
+      const x = 12 + t * (S - 24);
+      const y = S / 2 - 12 * Math.sin(t * Math.PI) + t * 12;
+      const len = (1 - Math.pow(Math.abs(t - 0.4) * 1.5, 2)) * 236 + 16;
       for (const sd of [-1, 1]) {
         const shade = 0.62 + rnd() * 0.45;
         g.strokeStyle = `rgb(${78 * shade},${128 * shade},${40 * shade})`;
-        g.lineWidth = 2.6;
+        g.lineWidth = 4.6;
         g.beginPath();
         g.moveTo(x, y);
         g.quadraticCurveTo(x + len * 0.3, y + sd * len * 0.4, x + len * 0.42, y + sd * len * 0.7);
@@ -401,7 +407,7 @@ export function makeLeafTexture(kind = 'broad') {
     // several clumps with gaps
     const clumps = [];
     for (let k = 0; k < 9; k++) clumps.push([S * (0.2 + rnd() * 0.6), S * (0.2 + rnd() * 0.6), S * (0.1 + rnd() * 0.12)]);
-    for (let k = 0; k < 2600; k++) {
+    for (let k = 0; k < 3400; k++) {
       const cl = clumps[k % clumps.length];
       const a = rnd() * Math.PI * 2;
       const rr = Math.sqrt(rnd()) * cl[2];
@@ -416,7 +422,7 @@ export function makeLeafTexture(kind = 'broad') {
       g.translate(x, y);
       g.rotate(rnd() * Math.PI * 2);
       g.beginPath();
-      g.ellipse(0, 0, 4.5 + rnd() * 2.5, 2.2 + rnd() * 1.2, 0, 0, Math.PI * 2);
+      g.ellipse(0, 0, 8.5 + rnd() * 4.5, 4.2 + rnd() * 2.2, 0, 0, Math.PI * 2);
       g.fill();
       g.restore();
     }
@@ -427,8 +433,8 @@ export function makeLeafTexture(kind = 'broad') {
 }
 
 export function makeBarkTexture(kind = 'oak') {
-  const W = 128,
-    H = 256;
+  const W = 256,
+    H = 512;
   const c = canvas(W, H);
   const g = c.getContext('2d');
   const n = new SimplexNoise(mulberry32(kind === 'birch' ? 91 : kind === 'palm' ? 92 : 93));
@@ -467,8 +473,8 @@ export function makeBarkTexture(kind = 'oak') {
 
 // Windows grid for buildings: emissive at night via alpha channel variations
 export function makeFacadeTexture(style = 0) {
-  const W = 256,
-    H = 256;
+  const W = 512,
+    H = 512;
   const c = canvas(W, H);
   const g = c.getContext('2d');
   const rnd = mulberry32(style * 101 + 7);
@@ -476,18 +482,18 @@ export function makeFacadeTexture(style = 0) {
   g.fillStyle = wall;
   g.fillRect(0, 0, W, H);
   // subtle grime
-  for (let k = 0; k < 400; k++) {
+  for (let k = 0; k < 700; k++) {
     g.fillStyle = `rgba(0,0,0,${rnd() * 0.04})`;
-    g.fillRect(rnd() * W, rnd() * H, 2 + rnd() * 10, 2 + rnd() * 20);
+    g.fillRect(rnd() * W, rnd() * H, 4 + rnd() * 18, 4 + rnd() * 36);
   }
   const cols = 4,
     rows = 4;
   for (let r = 0; r < rows; r++)
     for (let cc = 0; cc < cols; cc++) {
-      const x = cc * (W / cols) + 12,
-        y = r * (H / rows) + 14;
-      const w = W / cols - 24,
-        h = H / rows - 26;
+      const x = cc * (W / cols) + 24,
+        y = r * (H / rows) + 28;
+      const w = W / cols - 48,
+        h = H / rows - 52;
       g.fillStyle = '#2a3440';
       g.fillRect(x, y, w, h);
       const grd = g.createLinearGradient(x, y, x + w, y + h);
@@ -496,14 +502,14 @@ export function makeFacadeTexture(style = 0) {
       g.fillStyle = grd;
       g.fillRect(x, y, w, h);
       g.fillStyle = 'rgba(255,255,255,0.7)';
-      g.fillRect(x - 3, y + h, w + 6, 4);
+      g.fillRect(x - 6, y + h, w + 12, 8);
     }
   return finish(new THREE.CanvasTexture(c));
 }
 
 export function makeFacadeEmissive(style = 0) {
-  const W = 256,
-    H = 256;
+  const W = 512,
+    H = 512;
   const c = canvas(W, H);
   const g = c.getContext('2d');
   const rnd = mulberry32(style * 131 + 3);
@@ -514,10 +520,10 @@ export function makeFacadeEmissive(style = 0) {
   for (let r = 0; r < rows; r++)
     for (let cc = 0; cc < cols; cc++) {
       if (rnd() < 0.45) continue;
-      const x = cc * (W / cols) + 12,
-        y = r * (H / rows) + 14;
-      const w = W / cols - 24,
-        h = H / rows - 26;
+      const x = cc * (W / cols) + 24,
+        y = r * (H / rows) + 28;
+      const w = W / cols - 48,
+        h = H / rows - 52;
       const warm = rnd();
       g.fillStyle = warm > 0.3 ? `rgb(255,${200 + warm * 40},${130 + warm * 60})` : 'rgb(190,220,255)';
       g.globalAlpha = 0.5 + rnd() * 0.5;
@@ -552,7 +558,7 @@ export function makeTextTexture(text, opts = {}) {
 }
 
 export function makeGlowTexture(inner = 'rgba(255,255,255,1)', outer = 'rgba(255,255,255,0)') {
-  const S = 128;
+  const S = 256;
   const c = canvas(S, S);
   const g = c.getContext('2d');
   const grd = g.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
@@ -565,7 +571,7 @@ export function makeGlowTexture(inner = 'rgba(255,255,255,1)', outer = 'rgba(255
 }
 
 export function makeSmokeTexture() {
-  const S = 128;
+  const S = 256;
   const c = canvas(S, S);
   const g = c.getContext('2d');
   const rnd = mulberry32(55);

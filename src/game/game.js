@@ -127,7 +127,7 @@ export class Game {
     const carAssetsReady = Promise.all([preloadRealCar(), preloadImportedCars(), preloadTrafficCars()]);
     // garage figures come from driving each car's physics, not a formula
     measureAllCars();
-    const surfaceAssetsReady = preloadSurfaceAssets(renderer.capabilities.getMaxAnisotropy());
+    const surfaceAssetsReady = preloadSurfaceAssets(renderer.capabilities.getMaxAnisotropy(), this.qualityName());
     const data = await generateInWorker(0, (p, m) => onProgress?.(p * 0.85, m));
     onProgress?.(0.88, 'Building the world');
     await nextFrame();

@@ -205,17 +205,46 @@ const vec3 terrainLuma = vec3( 0.2126, 0.7152, 0.0722 );
 ${sandReliefGLSL}
 ${snowReliefGLSL}
 
-// Albedo without visible repeats: two copies at area-dependent offsets are blended where
-// a low-frequency noise changes its index (after Inigo Quilez, "texture repetition").
-vec4 layerAlbedo( float layer, vec2 uv, float near ) {
+// Coherent anti-tiling for both albedo and normal+height: two cells picked from a low-frequency
+// noise field are translated and 90°-rotated, keeping texture scale exact while breaking grid repeats.
+vec2 rotUv90( vec2 v, float q ) {
+  if ( q < 0.5 ) return v;
+  if ( q < 1.5 ) return vec2( -v.y, v.x );
+  if ( q < 2.5 ) return -v;
+  return vec2( v.y, -v.x );
+}
+vec2 rotNrm90( vec2 n, float q ) {
+  if ( q < 0.5 ) return n;
+  if ( q < 1.5 ) return vec2( n.y, -n.x );
+  if ( q < 2.5 ) return -n;
+  return vec2( -n.y, n.x );
+}
+void sampleLayer( float layer, vec2 uv, float near, float fine, out vec4 alb, out vec4 nh ) {
   vec2 dx = dFdx( uv ), dy = dFdy( uv );
-  if ( near < 0.01 ) return textureGrad( tLayerAlbedo, vec3( uv, layer ), dx, dy );
-  float k = texture2D( tDetail, uv * 0.031 + layer * 0.17 ).r * 8.0;
-  float ia = floor( k ), f = fract( k );
-  vec2 oa = sin( vec2( 3.0, 7.0 ) * ia ), ob = sin( vec2( 3.0, 7.0 ) * ( ia + 1.0 ) );
-  vec4 ca = textureGrad( tLayerAlbedo, vec3( uv + oa, layer ), dx, dy );
-  vec4 cb = textureGrad( tLayerAlbedo, vec3( uv + ob, layer ), dx, dy );
-  return mix( ca, cb, smoothstep( 0.2, 0.8, f - 0.1 * dot( ca.rgb - cb.rgb, vec3( 1.0 ) ) ) );
+  if ( near < 0.01 ) {
+    alb = textureGrad( tLayerAlbedo, vec3( uv, layer ), dx, dy );
+    nh = fine > 0.001 ? textureGrad( tLayerNormal, vec3( uv, layer ), dx, dy ) : vec4( 0.5, 0.5, 0.5, 1.0 );
+    return;
+  }
+  float k = texture2D( tDetail, uv * 0.037 + layer * 0.17 ).r * 8.0;
+  float ia = floor( k ), ib = ia + 1.0, f = fract( k );
+  vec2 oa = sin( vec2( 3.0, 7.0 ) * ia ) * 1.37;
+  vec2 ob = sin( vec2( 3.0, 7.0 ) * ib ) * 1.37;
+  float qa = mod( ia, 4.0 ), qb = mod( ib, 4.0 );
+  vec2 uva = rotUv90( uv + oa, qa );
+  vec2 uvb = rotUv90( uv + ob, qb );
+  vec4 ca = textureGrad( tLayerAlbedo, vec3( uva, layer ), rotUv90( dx, qa ), rotUv90( dy, qa ) );
+  vec4 cb = textureGrad( tLayerAlbedo, vec3( uvb, layer ), rotUv90( dx, qb ), rotUv90( dy, qb ) );
+  float blend = smoothstep( 0.2, 0.8, f - 0.1 * dot( ca.rgb - cb.rgb, vec3( 1.0 ) ) );
+  alb = mix( ca, cb, blend );
+  if ( fine > 0.001 ) {
+    vec4 na = textureGrad( tLayerNormal, vec3( uva, layer ), rotUv90( dx, qa ), rotUv90( dy, qa ) );
+    vec4 nb = textureGrad( tLayerNormal, vec3( uvb, layer ), rotUv90( dx, qb ), rotUv90( dy, qb ) );
+    vec2 nxy = mix( rotNrm90( na.rg * 2.0 - 1.0, qa ), rotNrm90( nb.rg * 2.0 - 1.0, qb ), blend );
+    nh = vec4( nxy * 0.5 + 0.5, mix( na.b, nb.b, blend ), 1.0 );
+  } else {
+    nh = vec4( 0.5, 0.5, 0.5, 1.0 );
+  }
 }
 
 // Grade a scan to the biome colour: keep its luminance detail and some of its own chroma.
@@ -241,9 +270,9 @@ vec3 groundNormal( vec3 mapN, vec3 baseN, float strength ) {
       .replace('vec4 diffuseColor = vec4( diffuse, opacity );', `
 vec3 tN0 = normalize( vTNrm );
 float tDist = length( vTPos - cameraPosition );
-float tNear = 1.0 - smoothstep( 25.0, 90.0, tDist );
-float tFine = 1.0 - smoothstep( 40.0, 170.0, tDist );
-float tFar = smoothstep( 250.0, 400.0, tDist );
+float tNear = 1.0 - smoothstep( 55.0, 180.0, tDist );
+float tFine = 1.0 - smoothstep( 70.0, 320.0, tDist );
+float tFar = smoothstep( 520.0, 950.0, tDist );
 vec2 tMuv = vTPos.xz * terrainMaskTransform.x + terrainMaskTransform.y;
 vec4 mG = texture2D( tMaskGround, tMuv );
 vec4 mC = texture2D( tMaskCover, tMuv );
@@ -296,16 +325,19 @@ if ( tFar < 0.99 ) {
     float L = ord[ k ];
     int li = int( L + 0.5 );
     vec2 uv = wxz / layerTile[ li ];
-    vec4 alb = layerAlbedo( L, uv, tNear * ( L == L_PAVE ? 0.0 : 1.0 ) );
+    vec4 alb, nh;
+    sampleLayer( L, uv, tNear, tFine, alb, nh );
     if ( L == L_GRASS ) {
       // the aerial grass scan also reads at hillside scale
       vec4 broad = texture( tLayerAlbedo, vec3( uv * 0.239 + vec2( 0.37, 0.71 ), L ) );
-      alb = mix( alb, broad, smoothstep( 18.0, 180.0, tDist ) * 0.6 );
+      alb = mix( alb, broad, smoothstep( 24.0, 220.0, tDist ) * 0.6 );
     }
-    vec4 nh = tFine > 0.001 ? texture( tLayerNormal, vec3( uv, L ) ) : vec4( 0.5, 0.5, 0.5, 1.0 );
     vec3 tintK = tTint;
     if ( L == L_SOIL ) tintK = mix( tTint, vec3( 0.15, 0.105, 0.058 ), vTColor.a * 0.5 );
     vec3 c = gradeLayer( alb.rgb, li, tintK );
+    if ( L == L_PAVE ) {
+      c *= 0.94 + ( tMacro.b - 0.5 ) * 0.14 + ( tMacro2.r - 0.5 ) * 0.1;
+    }
     if ( L == L_SAND ) {
       // The scan includes compacted clods/footprints. Loose dune sand retains a
       // little of its variation while wind relief supplies the visible structure.
@@ -328,7 +360,8 @@ if ( tFar < 0.99 ) {
     tRough = mix( tRough, alb.a, b );
     vec2 nxy = nh.rg * 2.0 - 1.0; // B holds height, so rebuild the normal's z
     if ( L == L_SAND ) nxy *= 0.14;
-    if ( L == L_SNOW ) nxy *= 0.38;
+    if ( L == L_SNOW ) nxy *= 0.42;
+    if ( L == L_PAVE ) nxy *= 0.72;
     tNsum = mix( tNsum, vec3( nxy, sqrt( max( 0.0, 1.0 - dot( nxy, nxy ) ) ) ), b );
     tNw = max( tNw, b );
   }
@@ -345,13 +378,15 @@ if ( tFar < 0.99 ) {
     vec2 uz = vec2( vTPos.x * sg.z, vTPos.y ) / tile;
     vec4 ax = texture( tLayerAlbedo, vec3( ux, L ) ), ay = texture( tLayerAlbedo, vec3( uy, L ) ), az = texture( tLayerAlbedo, vec3( uz, L ) );
     vec4 rk = ax * tw.x + ay * tw.y + az * tw.z;
-    // big cliffs: fold in a copy at a quarter of the frequency so the repeats break up
-    float far4 = smoothstep( 15.0, 90.0, tDist ) * 0.55;
+    vec4 nx = texture( tLayerNormal, vec3( ux, L ) ), ny = texture( tLayerNormal, vec3( uy, L ) ), nz = texture( tLayerNormal, vec3( uz, L ) );
+    // big cliffs: fold in a quarter-frequency copy for both albedo and normals so cliff repeats break up
+    float far4 = smoothstep( 20.0, 120.0, tDist ) * 0.55;
     if ( far4 > 0.01 ) {
       vec4 bx = texture( tLayerAlbedo, vec3( ux * 0.25 + 0.31, L ) ), by = texture( tLayerAlbedo, vec3( uy * 0.25 + 0.57, L ) ), bz = texture( tLayerAlbedo, vec3( uz * 0.25 + 0.13, L ) );
       rk = mix( rk, bx * tw.x + by * tw.y + bz * tw.z, far4 );
+      vec4 nx2 = texture( tLayerNormal, vec3( ux * 0.25 + 0.31, L ) ), ny2 = texture( tLayerNormal, vec3( uy * 0.25 + 0.57, L ) ), nz2 = texture( tLayerNormal, vec3( uz * 0.25 + 0.13, L ) );
+      nx = mix( nx, nx2, far4 ); ny = mix( ny, ny2, far4 ); nz = mix( nz, nz2, far4 );
     }
-    vec4 nx = texture( tLayerNormal, vec3( ux, L ) ), ny = texture( tLayerNormal, vec3( uy, L ) ), nz = texture( tLayerNormal, vec3( uz, L ) );
     float hgt = nx.b * tw.x + ny.b * tw.y + nz.b * tw.z;
     vec3 rockTint = mix( tTint, vec3( tValue * 1.02, tValue, tValue * 0.93 ), 0.6 * ( 1.0 - wCanyon ) );
     vec3 c = gradeLayer( rk.rgb, li, rockTint );
@@ -361,7 +396,7 @@ if ( tFar < 0.99 ) {
     vec3 dX = vec3( 0.0, nx.y * 2.0 - 1.0, -( nx.x * 2.0 - 1.0 ) * sg.x );
     vec3 dY = vec3( ( ny.x * 2.0 - 1.0 ) * sg.y, 0.0, -( ny.y * 2.0 - 1.0 ) );
     vec3 dZ = vec3( ( nz.x * 2.0 - 1.0 ) * sg.z, nz.y * 2.0 - 1.0, 0.0 );
-    tRockN = normalize( tN0 + ( dX * tw.x + dY * tw.y + dZ * tw.z ) * 0.9 );
+    tRockN = normalize( tN0 + ( dX * tw.x + dY * tw.y + dZ * tw.z ) * 1.0 );
     tRockW = b;
   }
   tAlbedo = mix( col, tTint, tFar );
@@ -376,7 +411,7 @@ roughnessFactor = mix( roughnessFactor, 0.96, wSand );
 roughnessFactor = mix( roughnessFactor, mix( 0.45, 0.4, mR.a ), tWet );`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
 if ( tFine > 0.001 && tFar < 0.99 ) {
-  vec3 planar = groundNormal( normalize( tNsum ) * 0.5 + 0.5, tN0, 0.55 );
+  vec3 planar = groundNormal( normalize( tNsum ) * 0.5 + 0.5, tN0, 0.68 );
   vec3 mapped = normalize( mix( tN0, planar, tNw ) );
   mapped = normalize( mix( mapped, tRockN, tRockW ) );
   mapped = normalize( mix( tN0, mapped, tFine ) );
@@ -385,7 +420,7 @@ if ( tFine > 0.001 && tFar < 0.99 ) {
   normal = normalize( mat3( viewMatrix ) * mapped );
 }`);
   };
-  mat.customProgramCacheKey = () => 'terrain-layered-snow-v5';
+  mat.customProgramCacheKey = () => 'terrain-layered-snow-v6';
   return mat;
 }
 
@@ -488,7 +523,7 @@ vec3 terrainRockNormal( vec2 uvX, vec2 uvY, vec2 uvZ, vec3 weights, vec3 signs, 
       .replace('vec4 diffuseColor = vec4( diffuse, opacity );', `
 vec3 terrainBaseNormal = normalize( vTNrm );
 float terrainDistance = length( vTPos - cameraPosition );
-float terrainFine = 1.0 - smoothstep( 35.0, 155.0, terrainDistance );
+float terrainFine = 1.0 - smoothstep( 60.0, 280.0, terrainDistance );
 vec4 terrainBiome = texture2D( tBiome, vTPos.xz * terrainMaskTransform.x + terrainMaskTransform.y );
 vec4 terrainMacro = texture2D( tDetail, vTPos.xz * 0.006 );
 vec4 terrainNoise = texture2D( tDetail, vTPos.xz * 0.071 );
@@ -580,7 +615,7 @@ if ( terrainFine > 0.001 && terrainPave < 0.995 ) {
   normal = normalize( mat3( viewMatrix ) * mappedNormal );
 }`);
   };
-  mat.customProgramCacheKey = () => 'terrain-pbr-sand-v3';
+  mat.customProgramCacheKey = () => 'terrain-pbr-sand-v4';
   return mat;
 }
 

@@ -2,6 +2,7 @@
 // classic Fastback (its model has no interior), and the interior render state of a car.
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { getMaxAnisotropy } from '../world/textures.js';
 
 // Fit a ring (steering-wheel rim) to vertex positions: centre, unit axis (the smallest
 // principal direction, oriented towards `toward`), and mean radius.
@@ -103,28 +104,28 @@ function canvasTexture(w, h, draw) {
   draw(c.getContext('2d'), w, h);
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
+  t.anisotropy = Math.min(8, Math.max(1, getMaxAnisotropy()));
   return t;
 }
 
 function dialTexture({ max, step, label, marks, red = null, small = false }) {
-  return canvasTexture(256, 256, (g, w) => {
+  return canvasTexture(512, 512, (g, w) => {
     const c = w / 2;
     g.fillStyle = '#0b0c0d';
     g.fillRect(0, 0, w, w);
-    const grd = g.createRadialGradient(c, c, 10, c, c, c);
+    const grd = g.createRadialGradient(c, c, 20, c, c, c);
     grd.addColorStop(0, '#1b1d20');
     grd.addColorStop(1, '#050506');
     g.fillStyle = grd;
     g.beginPath();
-    g.arc(c, c, c - 2, 0, Math.PI * 2);
+    g.arc(c, c, c - 4, 0, Math.PI * 2);
     g.fill();
     const ang = (t) => (-135 + 270 * t) * (Math.PI / 180) - Math.PI / 2;
     if (red !== null) {
       g.strokeStyle = '#c4201a';
-      g.lineWidth = 12;
+      g.lineWidth = 24;
       g.beginPath();
-      g.arc(c, c, c - 26, ang(red), ang(1));
+      g.arc(c, c, c - 52, ang(red), ang(1));
       g.stroke();
     }
     g.strokeStyle = '#e9e4d6';
@@ -134,23 +135,23 @@ function dialTexture({ max, step, label, marks, red = null, small = false }) {
       const t = i / (n * 2);
       const major = i % 2 === 0;
       const a = ang(t);
-      g.lineWidth = major ? 5 : 2.5;
+      g.lineWidth = major ? 10 : 5;
       g.beginPath();
-      g.moveTo(c + Math.cos(a) * (c - 18), c + Math.sin(a) * (c - 18));
-      g.lineTo(c + Math.cos(a) * (c - (major ? 40 : 30)), c + Math.sin(a) * (c - (major ? 40 : 30)));
+      g.moveTo(c + Math.cos(a) * (c - 36), c + Math.sin(a) * (c - 36));
+      g.lineTo(c + Math.cos(a) * (c - (major ? 80 : 60)), c + Math.sin(a) * (c - (major ? 80 : 60)));
       g.stroke();
       if (major && marks) {
-        g.font = `600 ${small ? 34 : 30}px "Barlow Condensed", sans-serif`;
+        g.font = `600 ${small ? 68 : 60}px "Barlow Condensed", sans-serif`;
         g.textAlign = 'center';
         g.textBaseline = 'middle';
         const txt = marks(i / 2);
-        if (txt) g.fillText(txt, c + Math.cos(a) * (c - 64), c + Math.sin(a) * (c - 64));
+        if (txt) g.fillText(txt, c + Math.cos(a) * (c - 128), c + Math.sin(a) * (c - 128));
       }
     }
-    g.font = `600 ${small ? 30 : 22}px "Barlow Condensed", sans-serif`;
+    g.font = `600 ${small ? 60 : 44}px "Barlow Condensed", sans-serif`;
     g.textAlign = 'center';
     g.fillStyle = '#b9b2a1';
-    g.fillText(label, c, c + (small ? 56 : 66));
+    g.fillText(label, c, c + (small ? 112 : 132));
   });
 }
 

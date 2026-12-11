@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import polygonClipping from 'polygon-clipping';
 import { makeRoadMaterial, makeShoulderMaterial } from './road-materials.js';
+import { getMaxAnisotropy } from './textures.js';
 import { Road, RoadNetwork } from './roadnet.js';
 import { RIBBON_LIFT } from './roadprofile.js';
 import { useFarShadow } from '../render/farshadow.js';
@@ -285,21 +286,55 @@ function buildJunctionMeshes(group, junctions, hf, material) {
 }
 
 function makeKerbMaterial() {
+  const W = 256, H = 512;
   const c = document.createElement('canvas');
-  c.width = 8;
-  c.height = 64;
+  c.width = W; c.height = H;
   const g = c.getContext('2d');
   g.fillStyle = '#c8141b';
-  g.fillRect(0, 0, 8, 32);
+  g.fillRect(0, 0, W, H / 2);
   g.fillStyle = '#f1efe8';
-  g.fillRect(0, 32, 8, 32);
+  g.fillRect(0, H / 2, W, H / 2);
+  // Concrete expansion seams, aggregate grain and dark rubber tyre scuffs along apex edge
+  g.fillStyle = 'rgba(20,21,24,0.22)';
+  g.fillRect(0, 0, W, 3);
+  g.fillRect(0, H / 2 - 2, W, 4);
+  for (let y = 0; y < H; y += 6) {
+    for (let x = 0; x < W; x += 6) {
+      const h = ((Math.imul(x * 73856093 ^ y * 19349663, 1274126177) >>> 0) % 100) / 100;
+      g.fillStyle = h > 0.5 ? `rgba(255,255,255,${(h - 0.5) * 0.14})` : `rgba(18,18,20,${(0.5 - h) * 0.24})`;
+      g.fillRect(x, y, 5, 5);
+    }
+  }
+  const scuff = g.createLinearGradient(0, 0, W * 0.65, 0);
+  scuff.addColorStop(0, 'rgba(18,18,20,0.28)');
+  scuff.addColorStop(0.55, 'rgba(18,18,20,0.08)');
+  scuff.addColorStop(1, 'rgba(18,18,20,0)');
+  g.fillStyle = scuff;
+  g.fillRect(0, 0, W * 0.65, H);
+  // Normal map for ribbed grip concrete kerbs + block joints
+  const nData = new Uint8Array(W * H * 4);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const groove = Math.sin((y / H) * Math.PI * 2 * 16);
+    const seam = (y < 3 || y > H - 3 || Math.abs(y - H / 2) < 3) ? -0.8 : 0;
+    const ny = clamp(128 + Math.round((groove * 24 + seam * 45)), 0, 255);
+    const i = (y * W + x) * 4;
+    nData[i] = 128; nData[i + 1] = ny; nData[i + 2] = 248; nData[i + 3] = 255;
+  }
+  const normalMap = new THREE.DataTexture(nData, W, H, THREE.RGBAFormat);
+  normalMap.wrapS = normalMap.wrapT = THREE.RepeatWrapping;
+  normalMap.minFilter = THREE.LinearMipmapLinearFilter;
+  normalMap.generateMipmaps = true;
+  normalMap.anisotropy = Math.min(16, Math.max(1, getMaxAnisotropy()));
+  normalMap.needsUpdate = true;
   const map = new THREE.CanvasTexture(c);
   map.colorSpace = THREE.SRGBColorSpace;
   map.wrapS = map.wrapT = THREE.RepeatWrapping;
-  map.magFilter = THREE.NearestFilter;
-  map.anisotropy = 8;
-  return new THREE.MeshStandardMaterial({ map, roughness: 0.62, metalness: 0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -3 });
+  map.minFilter = THREE.LinearMipmapLinearFilter;
+  map.magFilter = THREE.LinearFilter;
+  map.anisotropy = normalMap.anisotropy;
+  return new THREE.MeshStandardMaterial({ map, normalMap, normalScale: new THREE.Vector2(0.45, 0.45), roughness: 0.66, metalness: 0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -3 });
 }
+function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
 
 // Kerb cross-section: [lateral offset from the road edge (m, + outward), lift (m)]
 const KERB_PROFILE = [

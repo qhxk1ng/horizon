@@ -7,6 +7,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { IMPORTED_CARS } from './modelcatalog.js';
 import { buildClassicCabin, installInsideShading } from './cockpit.js';
 import { buildFormulaSteering } from './formulasteering.js';
+import { getMaxAnisotropy } from '../world/textures.js';
 
 const sources = new Map();
 let loading;
@@ -18,6 +19,10 @@ const own = (object, key) => {
 
 function tuneMaterial(material, role) {
   const mat = material.clone();
+  const aniso = Math.min(8, Math.max(1, getMaxAnisotropy()));
+  for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap']) {
+    if (mat[key]) mat[key].anisotropy = Math.max(mat[key].anisotropy || 1, aniso);
+  }
   const name = mat.name.toLowerCase();
   mat.side = THREE.FrontSide;
   if (/tire|rubber/.test(name)) { mat.metalness = 0; mat.roughness = .92; if (!mat.map) mat.color.set(0x141518); }
