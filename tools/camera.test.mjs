@@ -276,3 +276,20 @@ test('camera switching and car resets release a held drag in every mode, even wh
     input.dispose();
   }
 });
+
+test('camera projection matrixWorldInverse stays synced immediately after mouse drag and orbit updates', () => {
+  const remotePoint = new THREE.Vector3(24, 5, -18);
+  for (const mode of [0, COCKPIT]) {
+    const { camera, look, update, gameCam, vehicle } = rig(CARS[0], mode);
+    look.drag(160, -40, 1280, 720);
+    update();
+    const direct = remotePoint.clone().project(camera);
+    const refreshed = projected(remotePoint, camera);
+    assert.ok(direct.distanceTo(refreshed) < 1e-12, `stale camera matrixWorldInverse in mode ${mode}`);
+
+    gameCam.orbit(DT, vehicle.root.position);
+    const directOrbit = remotePoint.clone().project(camera);
+    const refreshedOrbit = projected(remotePoint, camera);
+    assert.ok(directOrbit.distanceTo(refreshedOrbit) < 1e-12, 'stale camera matrixWorldInverse in orbit');
+  }
+});

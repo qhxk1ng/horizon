@@ -741,6 +741,7 @@ export class NetClient {
       p.full = !!p.model;
     }
     // the tag layer's own size: the HUD is scaled down inside an X post
+    cam.updateMatrixWorld(true);
     const W = this.tagLayer.clientWidth || innerWidth,
       H = this.tagLayer.clientHeight || innerHeight;
     const nearEngines = [];
@@ -775,7 +776,7 @@ export class NetClient {
       // nametag
       _v.copy(p.pos).y += 2.1;
       _v.project(cam);
-      if (p.visible && _v.z < 1 && p.dist < TAG_DIST) {
+      if (p.visible && _v.z >= -1 && _v.z <= 1 && Number.isFinite(_v.x) && Number.isFinite(_v.y) && p.dist < TAG_DIST) {
         p.tag.style.display = 'block';
         p.tag.style.left = `${((_v.x + 1) / 2) * W}px`;
         p.tag.style.top = `${((1 - _v.y) / 2) * H}px`;

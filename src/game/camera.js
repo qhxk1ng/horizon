@@ -192,6 +192,7 @@ export class GameCamera {
       cam.fov = this.fov;
       cam.updateProjectionMatrix();
     }
+    cam.updateMatrixWorld(true);
   }
 
   // Driver's eye view. The head rides with the car but leans against g-forces, looks a
@@ -273,6 +274,7 @@ export class GameCamera {
     this.fov = damp(this.fov, 42, 2, dt);
     cam.fov = this.fov;
     cam.updateProjectionMatrix();
+    cam.updateMatrixWorld(true);
     this.initialized = false;
   }
 }
