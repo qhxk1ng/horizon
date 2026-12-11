@@ -1,8 +1,8 @@
-// Global configuration for Horizon Remade.
+// Global configuration for Horizon.
 // Rename the game here — every UI string reads from these constants.
 
 export const GAME_TITLE = 'HORIZON';
-export const GAME_SUBTITLE = 'REMADE';
+export const GAME_SUBTITLE = '';
 export const GAME_TAGLINE = 'Open World Festival Racing';
 export const FESTIVAL_NAME = 'Horizon Isla Festival';
 

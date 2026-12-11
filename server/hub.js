@@ -1,4 +1,4 @@
-// One shared multiplayer world for Horizon Remade.
+// One shared multiplayer world for Horizon.
 // - Everyone who opens the game joins world 1. A full world answers "full" with the next
 //   world's number and the client hops there, so worlds only split once one fills up.
 // - Clients send their car state when it changes (up to sendRateFor(players) Hz, stamped

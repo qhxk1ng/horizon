@@ -1,0 +1,37 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: horizon-web-svc
+  namespace: default
+  labels:
+    app: horizon
+    component: web
+spec:
+  type: ClusterIP
+  selector:
+    app: horizon
+    component: web
+  ports:
+    - name: http
+      protocol: TCP
+      port: 80
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: horizon-ws-svc
+  namespace: default
+  labels:
+    app: horizon
+    component: ws
+spec:
+  type: ClusterIP
+  selector:
+    app: horizon
+    component: ws
+  ports:
+    - name: http
+      protocol: TCP
+      port: 80
+      targetPort: http

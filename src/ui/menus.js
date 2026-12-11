@@ -152,11 +152,11 @@ export class Menus {
         { class: 'title-logo' },
         h('div', { class: 'logo-sun' }),
         h('div', { class: 'logo-word' }, GAME_TITLE),
-        h('div', { class: 'logo-sub' }, GAME_SUBTITLE),
+        GAME_SUBTITLE ? h('div', { class: 'logo-sub' }, GAME_SUBTITLE) : null,
         h('div', { class: 'title-tag' }, GAME_TAGLINE)
       ),
       h('button', { class: 'press-start focusable primary', onclick: () => onStart() }, h('span', {}, 'PRESS '), h('kbd', {}, 'ENTER'), h('span', {}, ' OR CLICK TO START')),
-      h('div', { class: 'title-foot' }, h('span', {}, 'A fan-made festival racer'), modelCredit(), h('span', { class: 'net-status' }, ''))
+      h('div', { class: 'title-foot' }, h('span', {}, 'A fan-made open-world car driving game'), h('span', { class: 'model-credit' }, h('a', { href: `${import.meta.env.BASE_URL}how-to-play/`, target: '_blank', rel: 'noopener noreferrer' }, 'How to play & controls')), modelCredit(), h('span', { class: 'net-status' }, ''))
     );
     this.mount(el);
     this.titleEl = el;
@@ -209,7 +209,7 @@ export class Menus {
     const header = h(
       'div',
       { class: 'menu-header' },
-      h('div', { class: 'menu-brand' }, h('b', {}, GAME_TITLE), ' ', GAME_SUBTITLE),
+      h('div', { class: 'menu-brand' }, h('b', {}, GAME_TITLE), GAME_SUBTITLE ? ` ${GAME_SUBTITLE}` : ''),
       h(
         'div',
         { class: 'menu-tabs' },

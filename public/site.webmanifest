@@ -1,0 +1,16 @@
+{
+  "name": "Horizon — Open-World Car Driving Game",
+  "short_name": "Horizon",
+  "description": "Free 3D open-world car driving and festival racing game in your browser.",
+  "start_url": "/",
+  "display": "fullscreen",
+  "background_color": "#07070c",
+  "theme_color": "#0b0b12",
+  "icons": [
+    {
+      "src": "/card.jpg?v=1",
+      "sizes": "1080x1080",
+      "type": "image/jpeg"
+    }
+  ]
+}

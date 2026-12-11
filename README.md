@@ -1,10 +1,13 @@
-# Horizon Remade
+# Horizon
 
 **Explore an island, tune a car, and race with friends — in your browser.**
 
-Horizon Remade is an open-source driving sandbox built with JavaScript and Three.js.
-Drive from a festival hub into a hillside city, snowy mountain passes, forests,
-dunes and a racing circuit. Play solo against AI or share the world online.
+Live at **https://horizon.haadit.com/**.
+
+Horizon is an open-source open-world car driving and festival racing game built with
+JavaScript and Three.js (based on Horizon Remade). Drive from a festival hub into a
+hillside city, snowy mountain passes, forests, dunes and a racing circuit. Play solo
+against AI or share the world online.
 
 **Status: community alpha.** The game is playable and open to contributions;
 performance, handling and multiplayer are still evolving. It targets laptop and
@@ -109,8 +112,9 @@ pipeline, and [CONTRIBUTING.md](CONTRIBUTING.md) for how to send changes.
 
 ```bash
 npm test          # game-system and multiplayer tests
-npm run build    # production website in dist/
-npm start        # built website + multiplayer at http://localhost:8080
+npm run build     # production website in dist/
+npm start         # built website + multiplayer at http://localhost:8080
+kubectl apply -f k8s/  # deploy to Kubernetes with HPA + TLS ingress
 ```
 
 The GitHub Actions workflow runs tests and a build on pushes and pull requests.

@@ -4,31 +4,86 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#0b0b12" />
-    <meta name="description" content="Horizon Remade — an open-world festival racing game you can play in the browser, solo or online." />
-    <title>HORIZON REMADE — Open World Festival Racing</title>
-    <!-- Link previews. On x.com the player card plays the game inside the post: X frames
-         twitter:player (this page at ?embed=1, see src/ui/embed.js). The Cloudflare Worker
-         makes these paths absolute for the domain serving the page. -->
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
+    <title>Horizon — Free Open-World Car Driving &amp; Racing Game Online</title>
+    <meta name="description" content="Play Horizon, a free 3D open-world car driving and festival racing game inspired by Forza Horizon. Drive supercars and F1 cars, drift, explore a 6×6 km island, and race online right in your browser — no download required." />
+    <meta name="keywords" content="horizon, forza horizon game, forza horizon browser game, car driving game, car driving game online, open world car driving game, 3d car game, free car driving simulator, browser racing game, online multiplayer car game, drift car game, supercar driving game" />
+    <link rel="canonical" href="https://horizon.haadit.com/" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <link rel="apple-touch-icon" href="/card.jpg?v=1" />
+    <!-- Link previews & social cards -->
     <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="Horizon Remade" />
-    <meta property="og:title" content="Horizon Remade — drive together in one open world" />
-    <meta property="og:description" content="An open-world festival racing game in your browser. Everyone who opens the link drives in the same world." />
-    <meta property="og:url" content="/" />
-    <meta property="og:image" content="/card.jpg?v=1" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:site_name" content="Horizon" />
+    <meta property="og:title" content="Horizon — Free Open-World Car Driving Game in Your Browser" />
+    <meta property="og:description" content="Play a Forza Horizon-style 3D open-world car driving and festival racing game online. Drift, tune cars, explore snowy mountains and coastal highways, and race friends in one shared world." />
+    <meta property="og:url" content="https://horizon.haadit.com/" />
+    <meta property="og:image" content="https://horizon.haadit.com/card.jpg?v=1" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content="1080" />
+    <meta property="og:image:height" content="1080" />
+    <meta property="og:image:alt" content="Red Ferrari 458 at the Horizon festival site with a Ferris wheel and coastal city skyline behind it." />
     <meta name="twitter:card" content="player" />
-    <meta name="twitter:title" content="Horizon Remade — drive together in one open world" />
-    <meta name="twitter:description" content="Play right here in the post. Everyone who opens it drives in the same world." />
-    <meta name="twitter:image" content="/card.jpg?v=1" />
-    <meta name="twitter:image:alt" content="A red Ferrari 458 at the festival site, with a Ferris wheel and the city skyline behind it." />
-    <meta name="twitter:player" content="/?embed=1" />
+    <meta name="twitter:title" content="Horizon — Free Open-World Car Driving Game Online" />
+    <meta name="twitter:description" content="Free 3D open-world car driving &amp; festival racing game in your browser. Drive together in one shared world." />
+    <meta name="twitter:image" content="https://horizon.haadit.com/card.jpg?v=1" />
+    <meta name="twitter:image:alt" content="Red Ferrari 458 at the Horizon festival site with a Ferris wheel and coastal city skyline behind it." />
+    <meta name="twitter:player" content="https://horizon.haadit.com/?embed=1" />
     <meta name="twitter:player:width" content="480" />
     <meta name="twitter:player:height" content="480" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' x2='1'%3E%3Cstop offset='0' stop-color='%23ff2d87'/%3E%3Cstop offset='1' stop-color='%23ff8a1f'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='%230b0b12'/%3E%3Cpath d='M10 42 L54 42 L50 48 L6 48Z' fill='url(%23g)'/%3E%3Cpath d='M18 38 A14 14 0 0 1 46 38Z' fill='url(%23g)'/%3E%3C/svg%3E" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": ["VideoGame", "WebApplication"],
+        "name": "Horizon",
+        "alternateName": ["Horizon Car Driving Game", "Horizon Festival Racing"],
+        "url": "https://horizon.haadit.com/",
+        "image": "https://horizon.haadit.com/card.jpg?v=1",
+        "description": "A free 3D open-world car driving and festival racing browser game inspired by Forza Horizon. Explore a 6x6 km island with a city, volcano, snow mountains, dunes, and F1 circuit, solo against AI or online in multiplayer.",
+        "applicationCategory": "GameApplication",
+        "genre": ["Car Driving Game", "Open World Racing", "Driving Simulator", "Multiplayer Racing"],
+        "gamePlatform": ["Web Browser", "PC", "Mac"],
+        "operatingSystem": "Any (WebGL2 Browser)",
+        "playMode": ["SinglePlayer", "MultiPlayer"],
+        "inLanguage": "en",
+        "isAccessibleForFree": true,
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD",
+          "availability": "https://schema.org/InStock"
+        },
+        "featureList": [
+          "6x6 km open-world driving map with city streets, volcano, snow passes, forest, desert dunes, and race circuit",
+          "7 playable cars including Ferrari 458 Italia, Shelby GT500, Porsche 911 GT3, 1967 Mustang Fastback, McLaren MCL60, Ferrari SF23, and Red Bull RB19",
+          "Realistic 120 Hz suspension and tyre physics with drift zones, speed traps, danger signs, and rewind",
+          "Dynamic day/night cycle, four seasons, rain, thunderstorms, fog, and snow affecting tyre grip",
+          "Instant online multiplayer free roam, chat, and shared races with zero downloads"
+        ]
+      }
+    </script>
   </head>
   <body>
     <div id="app">
       <canvas id="game-canvas"></canvas>
       <div id="ui"></div>
+      <main class="sr-only" aria-label="About Horizon car driving game">
+        <h1>Horizon — Free Open-World Car Driving &amp; Racing Game Online</h1>
+        <p>Horizon is a free 3D open-world car driving game you can play instantly in your web browser without downloads. Inspired by Forza Horizon festival racers, Horizon lets you drive supercars, muscle cars, and Formula 1 cars across a 6×6 km island featuring coastal highways, a hillside city, snowy mountain passes, forests, sand dunes, and a full racing circuit.</p>
+        <h2>Game Highlights</h2>
+        <ul>
+          <li>Drive 7 cars: Ferrari 458 Italia, Ford Mustang Shelby GT500, Porsche 911 GT3, 1967 Mustang Fastback, McLaren MCL60, Ferrari SF23, and Red Bull RB19.</li>
+          <li>Solo races against AI opponents, online multiplayer free roam and Horizon Open races, drift zones, speed traps, danger signs, and bonus boards.</li>
+          <li>Dynamic weather, day-night cycle, and seasons where rain and snow realistically change tyre grip.</li>
+          <li>Keyboard, mouse, and Xbox-style gamepad support using WebGL2.</li>
+        </ul>
+        <nav aria-label="Game information">
+          <a href="/how-to-play/">How to play Horizon &amp; driving controls</a>
+          <a href="/licenses/">Licenses and credits</a>
+          <a href="/models/credits.html">3D car model credits</a>
+        </nav>
+      </main>
     </div>
     <div id="loading">
       <div class="load-bg"></div>
@@ -36,14 +91,19 @@
         <div class="logo">
           <div class="logo-sun"></div>
           <div class="logo-word">HORIZON</div>
-          <div class="logo-sub">REMADE</div>
         </div>
         <div class="load-bar"><div class="load-fill"></div></div>
         <div class="load-msg">Loading the festival…</div>
       </div>
       <div class="load-tip"></div>
     </div>
-    <noscript>This game needs JavaScript and WebGL2.</noscript>
+    <noscript>
+      <section style="max-width:720px;margin:48px auto;padding:24px;font-family:system-ui,sans-serif;color:#e6eaf1;background:#12151c;border-radius:12px;">
+        <h1>Horizon — Free Open-World Car Driving &amp; Racing Game</h1>
+        <p>Horizon is a free 3D browser car driving game inspired by Forza Horizon. Enable JavaScript and WebGL2 in Chrome, Edge, Firefox, or Safari to drive across a 6×6 km island solo or online with friends.</p>
+        <p><a href="/how-to-play/" style="color:#9dd7ee;">Read the full Horizon driving guide and controls →</a></p>
+      </section>
+    </noscript>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

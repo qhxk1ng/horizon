@@ -1,9 +1,11 @@
-# Horizon Remade — single container: static game + multiplayer server
+# Horizon — single container: static game + multiplayer server
 FROM node:22-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
+ARG BUILD_ID=prod
+ENV BUILD_ID=$BUILD_ID
 RUN npm run build
 
 FROM node:22-alpine

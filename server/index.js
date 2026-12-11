@@ -25,10 +25,12 @@ const MIME = {
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
   '.txt': 'text/plain; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.wasm': 'application/wasm',
   '.glb': 'model/gltf-binary',
 };
-const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.json', '.svg', '.txt']);
+const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.json', '.svg', '.txt', '.xml', '.webmanifest']);
 
 let mp = null;
 
@@ -129,7 +131,7 @@ server.listen(PORT, HOST, async () => {
   } catch {
     console.warn('⚠  dist/ not found — run `npm run build` first.');
   }
-  console.log(`\n  HORIZON REMADE server running`);
+  console.log(`\n  HORIZON server running`);
   console.log(`  → Game:        http://localhost:${PORT}`);
   console.log(`  → Multiplayer: ws://localhost:${PORT}/ws`);
   console.log(`  → Health:      http://localhost:${PORT}/health\n`);
