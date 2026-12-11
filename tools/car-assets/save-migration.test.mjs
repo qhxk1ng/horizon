@@ -10,11 +10,13 @@ globalThis.localStorage = {
   setItem: (name, value) => stored.set(name, value),
 };
 
-test('new drivers receive the new cars with the Ferrari still selected', () => {
+test('new drivers receive the new cars with the Porsche 911 GT3 selected in red gloss', () => {
   stored.clear();
   const save = new Save();
-  assert.equal(save.currentCar.id, 'gt');
-  for (const id of pack) assert.equal(save.data.garage.filter(car => car.id === id).length, 1);
+  assert.equal(save.currentCar.id, 'gt3');
+  assert.equal(save.currentCar.paint.color, '#c81d25');
+  assert.equal(save.currentCar.paint.finish, 'gloss');
+  for (const id of ['gt', ...pack]) assert.equal(save.data.garage.filter(car => car.id === id).length, 1);
 });
 
 test('existing progress and custom paint survive a one-time car grant', () => {

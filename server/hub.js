@@ -169,7 +169,7 @@ export class World {
       authType: 'guest',
       authPlayer: null,
       name: 'Driver',
-      car: 'gt',
+      car: 'gt3',
       paint: '#ff2d87',
       state: null,
       stateT: 0,
@@ -326,7 +326,7 @@ export class World {
       client.authType = client.authPlayer.authType || 'guest';
     }
     client.name = cleanText(client.authPlayer?.name || msg.name, 16) || 'Driver' + client.id;
-    client.car = cleanText(msg.car, 24) || 'gt';
+    client.car = cleanText(msg.car, 24) || 'gt3';
     client.paint = /^#[0-9a-fA-F]{6}$/.test(msg.paint) ? msg.paint : '#ff2d87';
     const players = [...this.clients].map((c) => ({ id: c.id, name: c.name, car: c.car, paint: c.paint }));
     client.joined = true;

@@ -88,7 +88,7 @@ const RAW = [
   { id: 'sf23', make: 'Ferrari', model: 'SF23', year: 2023, style: 'sf23', color: '#e02129', ...FORMULA_TUNE },
   { id: 'rb19', make: 'Red Bull', model: 'RB19', year: 2023, style: 'rb19', color: '#13233e', ...FORMULA_TUNE },
   // 911 GT3 (992): 4.0 L naturally aspirated flat-six, 510 PS (375 kW), 9,000 rpm, PDK.
-  { id: 'gt3', make: 'Porsche', model: '911 GT3', year: 2022, style: 'gt3', color: '#5f969e', price: 210000, mass: 1435, powerKW: 375, redline: 9000, tqPeak: 0.68, tqFall: 0.13, turbo: false, drive: 'RWD', topKmh: 318, grip: 1.16, ClA: 1.1, cgH: 0.43, wf: 0.39, gears: 7, susp: 2.35, travel: 0.17, offroad: 0.2, sound: 'flat6' },
+  { id: 'gt3', make: 'Porsche', model: '911 GT3', year: 2022, style: 'gt3', color: '#c81d25', price: 210000, mass: 1435, powerKW: 375, redline: 9000, tqPeak: 0.68, tqFall: 0.13, turbo: false, drive: 'RWD', topKmh: 318, grip: 1.16, ClA: 1.1, cgH: 0.43, wf: 0.39, gears: 7, susp: 2.35, travel: 0.17, offroad: 0.2, sound: 'flat6' },
 ];
 
 // ------------------------------------------------------------------ derived specs

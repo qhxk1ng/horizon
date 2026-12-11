@@ -542,7 +542,7 @@ export class NetClient {
 
   // car or paint changed (or a new player): the real model is (re)built on demand when near
   rebuildPlayer(p) {
-    const spec = CAR_BY_ID[p.car] || CAR_BY_ID.gt;
+    const spec = CAR_BY_ID[p.car] || CAR_BY_ID.gt3;
     const st = spec.style;
     p.spec = spec;
     p.color.set(p.paint);

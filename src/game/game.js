@@ -267,7 +267,7 @@ export class Game {
 
   // ---------------------------------------------------------------- setup helpers
   spawnPlayer(entry) {
-    const spec = CAR_BY_ID[entry.id] || CAR_BY_ID.gt;
+    const spec = CAR_BY_ID[entry.id] || CAR_BY_ID.gt3;
     const v = new Vehicle(spec, this.world, { color: spec.color, ...(entry.paint || {}) }, { isPlayer: true, headlights: true });
     this.scene.add(v.root);
     const P = this.props.festivalParking;
@@ -287,8 +287,8 @@ export class Game {
 
   buildHeroCar() {
     const T = this.props.turntable;
-    const spec = CAR_BY_ID.gt;
-    const car = buildCar(spec.style, { color: spec.color, finish: 'gloss' });
+    const spec = CAR_BY_ID.gt3;
+    const car = buildCar(spec.style, { color: '#c81d25', finish: 'gloss' });
     car.group.position.set(T.x, T.y, T.z);
     this.scene.add(car.group);
     this.heroCar = car;

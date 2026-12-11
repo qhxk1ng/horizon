@@ -215,7 +215,7 @@ class MemoryStore {
     return `${podId}:${worldId}:${socketId}`;
   }
 
-  async upsertPresence({ podId, socketId, playerId = null, name, authType = 'guest', worldId = 1, car = 'gt', paint = '#ff2d87' }) {
+  async upsertPresence({ podId, socketId, playerId = null, name, authType = 'guest', worldId = 1, car = 'gt3', paint = '#ff2d87' }) {
     const key = this._presenceKey({ podId, worldId, socketId });
     const prev = this.presence.get(key);
     const now = new Date().toISOString();
@@ -226,7 +226,7 @@ class MemoryStore {
       name: sanitizeDriverName(name, 'Driver'),
       authType: ['google', 'admin'].includes(authType) ? authType : 'guest',
       worldId: Number(worldId) || 1,
-      car: String(car || 'gt'),
+      car: String(car || 'gt3'),
       paint: String(paint || '#ff2d87'),
       connectedAt: prev?.connectedAt || now,
       lastSeenAt: now,
@@ -390,7 +390,7 @@ class PostgresStore {
           player_id UUID REFERENCES players(id) ON DELETE SET NULL,
           name TEXT NOT NULL,
           auth_type TEXT NOT NULL DEFAULT 'guest',
-          car TEXT NOT NULL DEFAULT 'gt',
+          car TEXT NOT NULL DEFAULT 'gt3',
           paint TEXT NOT NULL DEFAULT '#ff2d87',
           connected_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -596,7 +596,7 @@ class PostgresStore {
     return () => this.listeners.delete(fn);
   }
 
-  async upsertPresence({ podId, socketId, playerId = null, name, authType = 'guest', worldId = 1, car = 'gt', paint = '#ff2d87' }) {
+  async upsertPresence({ podId, socketId, playerId = null, name, authType = 'guest', worldId = 1, car = 'gt3', paint = '#ff2d87' }) {
     await this.init();
     const validAuth = ['google', 'admin'].includes(authType) ? authType : 'guest';
     await this.pool.query(
@@ -610,7 +610,7 @@ class PostgresStore {
          car = EXCLUDED.car,
          paint = EXCLUDED.paint,
          last_seen_at = NOW()`,
-      [podId, Number(worldId) || 1, Number(socketId) || 0, playerId || null, sanitizeDriverName(name, 'Driver'), validAuth, String(car || 'gt'), String(paint || '#ff2d87')]
+      [podId, Number(worldId) || 1, Number(socketId) || 0, playerId || null, sanitizeDriverName(name, 'Driver'), validAuth, String(car || 'gt3'), String(paint || '#ff2d87')]
     );
   }
 

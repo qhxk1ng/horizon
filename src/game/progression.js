@@ -30,12 +30,12 @@ export class Save {
     const def = this.defaults();
     const out = { ...def, ...d, stats: { ...def.stats, ...d.stats }, settings: { ...def.settings, ...d.settings } };
     // Cars that are no longer in the game (the original fictional roster) leave the
-    // garage; the selection follows the car the player was driving, else the Ferrari.
+    // garage; the selection follows the car the player was driving, else the default GT3.
     const selected = Array.isArray(d.garage) ? d.garage[d.current] : null;
     out.garage = (out.garage || []).filter((g) => CAR_BY_ID[g.id]);
     if (!out.garage.length) out.garage = def.garage;
     const keep = selected ? out.garage.indexOf(selected) : -1;
-    out.current = keep >= 0 ? keep : Math.max(0, out.garage.findIndex((g) => g.id === 'gt'));
+    out.current = keep >= 0 ? keep : Math.max(0, out.garage.findIndex((g) => g.id === 'gt3'));
     // Grant this release's cars once, preserving the selected car, credits,
     // existing paint, records and all other progress in older saves.
     out.contentPacks = Array.isArray(d.contentPacks) ? [...d.contentPacks] : [];
@@ -58,8 +58,9 @@ export class Save {
       wheelspins: 2,
       superWheelspins: 0,
       garage: [
+        { id: 'gt3', paint: { color: '#c81d25', finish: 'gloss' } },
         { id: 'gt', paint: { color: '#c81d25', finish: 'gloss' } },
-        ...CAR_PACKS.flatMap(packEntries),
+        ...CAR_PACKS.flatMap(packEntries).filter((c) => c.id !== 'gt3'),
       ],
       current: 0,
       records: {},
