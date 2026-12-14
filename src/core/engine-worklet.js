@@ -83,11 +83,18 @@ class EngineSynth extends AudioWorkletProcessor {
     this.phase = Math.random();
     this.rpm = this.targetRpm = p.idle;
     this.thr = this.targetThr = 0;
+    this.load = this.targetLoad = 0;
+    this.boost = this.targetBoost = 0;
     this.gain = this.targetGain = 0;
     this.interior = this.targetInterior = 0;
     this.cut = false;
+    this.cutPulse = 0;
+    this.impact = false;
     this.pop = 0; // overrun afterfire readiness 0..1
-    this.blip = 0; // seconds left of a downshift blip
+    this.nextAfterfire = 0;
+    this.shiftPop = 0;
+    this.shiftCooldown = 0;
+    this.blipAge = this.blipDuration = 0;
     this.blipRpm = 0;
     this.lastThr = 0;
     this.lope = 0;
@@ -104,6 +111,7 @@ class EngineSynth extends AudioWorkletProcessor {
     this.banks = [new Bank(p, sr), new Bank(p, sr, p.bankSkew ?? 1.07)];
     this.intake = [new BandPass(p.intake.f1, 1.1, sr), new BandPass(p.intake.f2, 2.2, sr)];
     this.airbox = new BandPass(p.intake.box ?? 170, 3, sr);
+    this.turbo = new BandPass(3100, 1.1, sr);
     this.intakeEnv = 0;
     this.mech = new BandPass(p.mech.f ?? 4200, 1.6, sr);
     this.mechEnv = 0;
@@ -121,24 +129,39 @@ class EngineSynth extends AudioWorkletProcessor {
 
   // parameters from the game (posted every frame); `now` skips the smoothing
   set(m, now = false) {
-    {
-      if (m.rpm !== undefined) this.targetRpm = m.rpm;
-      if (m.throttle !== undefined) this.targetThr = m.throttle;
-      if (m.gain !== undefined) this.targetGain = m.gain;
-      if (m.interior !== undefined) this.targetInterior = m.interior;
-      if (m.cut !== undefined) this.cut = m.cut;
-      if (m.shift > 0) this.shiftPop = this.thr > 0.5 ? this.p.shiftCrack ?? 0 : 0;
-      else if (m.shift < 0 && this.p.blip && this.rpm > this.p.idle * 1.5) {
-        // a paddle-shift gearbox blips the throttle to match revs on the way down
-        this.shiftPop = 0;
-        this.blip = 0.16;
-        this.blipRpm = Math.min(this.p.redline * 0.95, this.rpm * (1 + this.p.blip));
+    if (m.rpm !== undefined) this.targetRpm = m.rpm;
+    if (m.throttle !== undefined) this.targetThr = m.throttle;
+    if (m.load !== undefined) this.targetLoad = m.load;
+    if (m.boost !== undefined) this.targetBoost = m.boost;
+    if (m.gain !== undefined) this.targetGain = m.gain;
+    if (m.interior !== undefined) this.targetInterior = m.interior;
+    if (m.cut !== undefined) this.cut = m.cut;
+    if (m.impact !== undefined) this.impact = m.impact;
+    if (this.impact) {
+      this.blipDuration = this.pop = this.shiftPop = 0;
+      this.shiftCooldown = 0.20;
+    } else if (m.shift > 0) {
+      this.blipDuration = 0;
+      this.shiftPop = this.thr > 0.55 ? this.p.shiftCrack ?? 0 : 0;
+      this.shiftCooldown = 0.16;
+    } else if (m.shift < 0 && this.shiftCooldown <= 0.04) {
+      this.shiftPop = 0;
+      const target = Math.min(m.matchRpm ?? 0, this.p.redline * 0.96);
+      if (this.p.revMatch && target - this.rpm > 180 && target > this.p.idle * 1.6) {
+        // Follow the new gear's road-speed RPM. Briefly open the intake,
+        // with a brisk rise and a longer tail as the clutch reconnects.
+        this.blipAge = 0;
+        this.blipDuration = 0.14 + Math.min(0.075, (target - this.rpm) / this.p.redline * 0.25);
+        this.blipRpm = target;
+        this.shiftCooldown = this.blipDuration;
       }
-      if (m.stop) this.stopped = true;
     }
+    if (m.stop) this.stopped = true;
     if (now) {
       this.rpm = this.targetRpm;
       this.thr = this.targetThr;
+      this.load = this.targetLoad;
+      this.boost = this.targetBoost;
       this.gain = this.targetGain;
       this.interior = this.targetInterior;
     }
@@ -158,24 +181,26 @@ class EngineSynth extends AudioWorkletProcessor {
     const p = this.p;
     const rel = this.rpm / p.redline;
     const idleLoad = Math.max(0, 1 - (this.rpm - p.idle) / (p.idle * 0.6)) * 0.3;
-    const load = Math.max(this.thr, idleLoad);
+    const load = Math.max(this.thr * (0.78 + 0.22 * this.load), idleLoad);
     let a = (0.14 + 0.86 * Math.pow(load, 0.85)) * (0.72 + 0.28 * Math.min(1.2, rel)) * c.trim;
     a *= 1 + (this.rand() - 0.5) * (p.jitter + p.lope * Math.max(0, 1 - rel * 2.5));
     let crack = 0;
-    if (this.cut) a *= 0.06;
+    if (this.cut) a *= this.cutPulse++ % 5 < 3 ? 0.10 : 0.72;
     else if (this.shiftPop > 0) {
       // dual-clutch upshift: the ignition cut fires a short "brap"
       this.shiftPop--;
-      a = 1.8 + this.rand();
-      crack = 0.8;
-    } else if (this.thr < 0.08 && this.pop > 0 && rel > 0.3 && this.rand() < p.crackle * this.pop) {
-      // overrun afterfire: unburnt fuel igniting in the hot exhaust
-      a = (1.1 + this.rand() * 1.6) * this.pop;
+      a = 1.35 + this.rand() * 0.7;
+      crack = 0.47;
+    } else if (this.thr < 0.08 && this.pop > 0 && this.t >= this.nextAfterfire && rel > 0.3 && this.rand() < p.crackle * this.pop) {
+      // A single afterfire can excite several resonances. Give the exhaust
+      // time to ring out before the next pop.
+      this.nextAfterfire = this.t + this.sr * (0.052 + this.rand() * 0.10);
+      a += (0.35 + this.rand() * 0.95) * this.pop;
       crack = 0.6 + this.rand() * 0.6;
     }
     const b = this.banks[c.bank];
     b.schedule(this.t + c.delay * this.sr, a);
-    this.intakeEnv += p.intake.level * Math.pow(this.thr, 1.4) * (0.4 + 0.6 * rel);
+    this.intakeEnv += p.intake.level * Math.pow(this.thr, 1.24) * (0.46 + 0.64 * rel) * (0.9 + 0.24 * this.load);
     this.mechEnv += p.mech.level * (0.25 + rel * rel);
     if (crack) this.crackEnv += crack;
   }
@@ -189,9 +214,9 @@ class EngineSynth extends AudioWorkletProcessor {
       sr = this.sr;
     const fc = this.rpm / 60;
     const rel = Math.min(this.rpm / p.redline, 1.1);
-    const load = this.cut ? 0 : this.thr;
+    const load = this.thr * (0.76 + 0.24 * this.load);
     const rise = Math.pow(rel, O.rise ?? 1);
-    const ex = O.level * ((O.base ?? 0.25) + (1 - (O.base ?? 0.25)) * Math.pow(load, 0.8)) * rise * (this.cut ? 0.3 : 1);
+    const ex = O.level * ((O.base ?? 0.25) + (1 - (O.base ?? 0.25)) * Math.pow(load, 0.8)) * rise * (this.cut ? 0.55 : 1);
     const inl = (O.intakeLevel ?? 0) * Math.pow(load, 1.3) * rise;
     const tilt = (O.tilt ?? 1) - (O.loadTilt ?? 0) * load;
     const wander = Math.min(1, (n / sr) * 30); // chance per block of a new random level
@@ -230,8 +255,11 @@ class EngineSynth extends AudioWorkletProcessor {
     const dIn = Math.exp(-1 / (Math.max(0.004, revSec * 0.12) * sr));
     const dMech = Math.exp(-1 / (0.00035 * sr));
     const dCrack = Math.exp(-1 / (0.009 * sr));
-    const kSmooth = 1 - Math.exp(-1 / (0.012 * sr));
+    const kRpmUp = 1 - Math.exp(-1 / ((this.impact ? 0.105 : 0.025) * sr));
+    const kRpmDown = 1 - Math.exp(-1 / ((this.impact ? 0.14 : 0.054) * sr));
+    const kThrottle = 1 - Math.exp(-1 / (0.021 * sr));
     const kGain = 1 - Math.exp(-1 / (0.03 * sr));
+    const kBoost = 1 - Math.exp(-1 / (0.075 * sr));
     const lossA = 1 - Math.exp((-TAU * p.pipeCut) / sr); // pipe loss low-pass
     const toneA = 1 - Math.exp((-TAU * p.tone) / sr);
     const cabA = 1 - Math.exp((-TAU * (p.cabinLp ?? 620)) / sr);
@@ -239,16 +267,21 @@ class EngineSynth extends AudioWorkletProcessor {
     const fb = p.feedback;
     const cyl = this.cyl;
     // afterfire readiness: builds when the throttle snaps shut at speed, fades out
-    if (this.lastThr > 0.6 && this.targetThr < 0.1 && this.rpm > p.redline * 0.4) this.pop = 1;
-    this.pop = Math.max(0, this.pop - n / sr / 1.6);
+    const blockTime = n / sr;
+    this.shiftCooldown = Math.max(0, this.shiftCooldown - blockTime);
+    if (!this.impact && !this.shiftCooldown && this.lastThr > 0.6 && this.targetThr < 0.1 && this.rpm > p.redline * 0.4) this.pop = 0.76;
+    this.pop = Math.max(0, this.pop - blockTime / 0.85);
     this.lastThr = this.targetThr;
-    let thrTarget = this.targetThr,
+    let thrTarget = this.impact ? Math.min(0.38, this.targetThr) : this.targetThr,
       rpmTarget = this.targetRpm;
-    if (this.blip > 0) {
-      this.blip -= n / sr;
-      thrTarget = Math.max(thrTarget, 0.85);
-      rpmTarget = Math.max(rpmTarget, this.blipRpm);
-      if (this.blip <= 0 && this.rpm > p.redline * 0.35) this.pop = 1; // and it crackles after
+    if (this.blipDuration > 0) {
+      const phase = Math.min(1, (this.blipAge + blockTime * 0.5) / this.blipDuration);
+      const ramp = phase < 0.32 ? phase / 0.32 : (1 - phase) / 0.68;
+      const envelope = ramp * ramp * (3 - 2 * ramp);
+      thrTarget = Math.max(thrTarget, p.revMatch * envelope);
+      rpmTarget += Math.max(0, this.blipRpm - rpmTarget) * envelope;
+      this.blipAge += blockTime;
+      if (this.blipAge >= this.blipDuration) this.blipDuration = 0;
     }
     if (this.ord.length) this.orderTargets(n);
     const ord = this.ord;
@@ -257,8 +290,11 @@ class EngineSynth extends AudioWorkletProcessor {
     this.lope += n / sr;
     const lopeRpm = p.lope * 90 * Math.sin(this.lope * 9.4) * Math.max(0, 1 - (this.rpm - p.idle) / 800);
     for (let i = 0; i < n; i++) {
-      this.rpm += (rpmTarget + lopeRpm - this.rpm) * kSmooth;
-      this.thr += (thrTarget - this.thr) * kSmooth;
+      const rpmDelta = rpmTarget + lopeRpm - this.rpm;
+      this.rpm += rpmDelta * (rpmDelta >= 0 ? kRpmUp : kRpmDown);
+      this.thr += (thrTarget - this.thr) * kThrottle;
+      this.load += (this.targetLoad - this.load) * kGain;
+      this.boost += (this.targetBoost - this.boost) * kBoost;
       this.gain += (this.targetGain - this.gain) * kGain;
       this.interior += (this.targetInterior - this.interior) * kGain;
       // crank: one 4-stroke cycle = two revolutions
@@ -338,7 +374,9 @@ class EngineSynth extends AudioWorkletProcessor {
       // intake roar + airbox honk
       this.intakeEnv *= dIn;
       const ie = this.intakeEnv;
-      const intake = (this.intake[0].run(noise) * 0.9 + this.intake[1].run(noise) * 0.5) * ie + this.airbox.run(noise * ie) * 1.2 + induction;
+      const intake = (this.intake[0].run(noise) * 0.9 + this.intake[1].run(noise) * 0.5) * ie
+        + this.airbox.run(noise * ie) * 1.2 + induction
+        + this.turbo.run(noise) * this.boost * (0.07 + 0.15 * this.thr);
       // valvetrain ticks
       this.mechEnv *= dMech;
       const mech = this.mech.run(noise) * this.mechEnv;

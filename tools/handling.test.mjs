@@ -47,6 +47,7 @@ for (const spec of CARS) {
         assert.ok(maxSlip < 0.18, `${context}: body slid ${maxSlip * 180 / Math.PI} degrees from its path`);
         assert.ok(p.grounded >= 3, `${context}: lost ground contact`);
         worst = Math.max(worst, maxSlip);
+        p.dispose();
       }
     }
     t.diagnostic(`Worst heading/course separation: ${(worst * 180 / Math.PI).toFixed(1)} degrees`);
@@ -65,6 +66,26 @@ test('left and right turns are symmetric, and countersteering changes the course
   const course = Math.atan2(right.vel.x, right.vel.z);
   for (let i = 0; i < 360; i++) { right.input.steer = -0.65; right.step(DT); }
   assert.ok(angle(Math.atan2(right.vel.x, right.vel.z) - course) > 0.2);
+});
+
+test('partial steering at 200 km/h changes course promptly on dry asphalt', (t) => {
+  const p = car(CAR_BY_ID.gt3, SURF.ROAD, 200);
+  t.after(() => p.dispose());
+  p.autoGear = false;
+  p.gear = 5;
+  p.input.steer = 0.65;
+  p.input.throttle = 0.28;
+  let maxSlip = 0;
+  for (let i = 1; i <= 180; i++) {
+    p.step(DT);
+    maxSlip = Math.max(maxSlip, Math.abs(p.slipAngleBody));
+    if (i === 90) {
+      assert.ok(Math.atan2(-p.vel.x, p.vel.z) > 2 * Math.PI / 180);
+    }
+  }
+  assert.ok(Math.atan2(-p.vel.x, p.vel.z) > 6 * Math.PI / 180);
+  assert.ok(maxSlip < 5 * Math.PI / 180);
+  assert.equal(p.grounded, 4);
 });
 
 test('parking steering cannot rotate the chassis; reverse steering curves the path', () => {
@@ -97,20 +118,16 @@ test('handbrake still produces a deliberate slide and raw steering keeps mechani
   assert.ok(raw.steerAngle > normal.steerAngle * 1.3);
 });
 
-test('airborne steering cannot pivot the chassis and an unloaded contact stays finite', () => {
+test('airborne steering cannot pivot the chassis and unloaded tyres produce no traction', () => {
   const p = car(CAR_BY_ID.gt);
   p.pos.y = 100; p.angVel.set(0, 0, 0);
-  for (let i = 0; i < 60; i++) { p.input.steer = 1; p.step(DT); }
+  for (let i = 0; i < 60; i++) { p.input.steer = 1; p.input.throttle = 1; p.step(DT); }
   assert.equal(p.grounded, 0);
   assert.ok(Math.abs(p.heading) < 0.01);
-  const q = car(CAR_BY_ID.gt);
-  // Rebound can momentarily leave a ray in contact with zero suspension load.
-  for (const w of q.wheels) w.compression = 1;
-  q.input.throttle = 1;
-  q.step(DT);
-  assert.ok(q.wheels.some(w => w.contact && w.Fz === 0));
-  assert.ok(q.force.z <= 0, 'unloaded tyres accelerated the car without traction');
-  assert.ok([...q.pos.toArray(), ...q.vel.toArray(), ...q.quat.toArray()].every(Number.isFinite));
+  assert.ok(p.wheels.every(w => w.Fz === 0 && w.longitudinalForce === 0 && w.lateralForce === 0));
+  assert.ok(p.force.z <= 0, 'unloaded tyres accelerated the car without traction');
+  assert.ok([...p.pos.toArray(), ...p.vel.toArray(), ...p.quat.toArray()].every(Number.isFinite));
+  p.dispose();
 });
 
 test('parked cars settle without lateral chatter on flat and sloped roads', () => {

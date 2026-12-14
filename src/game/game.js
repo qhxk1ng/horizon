@@ -16,6 +16,7 @@ import { preloadImportedCars } from '../vehicle/importedcars.js';
 import { preloadTrafficCars } from '../vehicle/trafficmodels.js';
 import { measureAllCars } from '../vehicle/carperf.js';
 import { Effects } from '../vehicle/effects.js';
+import { DENT_FRAME_BUDGET } from '../vehicle/crash-visuals.js';
 import { Input } from '../core/input.js';
 import { AudioEngine } from '../core/audio.js';
 import { Radio } from '../core/music.js';
@@ -32,6 +33,7 @@ import { Save, Progression } from './progression.js';
 import { Rewind } from './rewind.js';
 import { WeatherSystem } from './weather.js';
 import { HUD } from '../ui/hud.js';
+import { PhysicsDebug } from '../ui/physics-debug.js';
 import { renderMapImages } from '../ui/mapimage.js';
 import { Menus } from '../ui/menus.js';
 import { WorldMap } from '../ui/worldmap.js';
@@ -136,6 +138,7 @@ export class Game {
     this.world.vegetation.quality = QUALITY[this.qualityName()]?.veg ?? 1;
     this.world.grass.setDensity(QUALITY[this.qualityName()]?.grass ?? 0.75);
     this.collision = new CollisionWorld();
+    this.world.vehicleScenery = this.collision;
     for (const c of this.world.vegetation.colliders) this.collision.addCircle(c.x, c.z, c.r, c.y0, c.y1, c.kind);
     this.world.vegetation.registerSmashables(this.collision);
     onProgress?.(0.91, 'Setting up the festival');
@@ -152,12 +155,14 @@ export class Game {
     this.mapImages = renderMapImages(this.world, 1536);
     this.ui = document.getElementById('ui');
     this.hud = new HUD(this.ui, this.mapImages);
+    this.physicsDebug = new PhysicsDebug(this.ui);
     this.gameCam = new GameCamera(this.camera);
     this.gameCam.mode = Number(this.settings.camera) || 0;
     this.cameraLookInput = new CameraLookInput(canvas, this.gameCam.freeLook, () =>
       (this.state === 'freeroam' || this.state === 'race') && !this.paused &&
       !this.menus?.open && !this.worldMap?.open && !this.input.textFocus && !document.hidden && this.race?.active?.state !== 'intro');
     this.effects = new Effects(this.scene, this.world);
+    this.effects.setQuality(this.qualityName());
     this.audio = new AudioEngine();
     this.radio = new Radio(this.audio);
     this.radio.onTrack = (title, artist) => this.hud.toast('HORIZON PULSE', `Now playing: ${artist} — ${title}`, 'purple', 4500);
@@ -172,9 +177,11 @@ export class Game {
     };
     this.skills.onBreak = (reason, lost) => {
       this.hud.chainResult(reason, lost > 0 ? -lost : null, false);
-      this.audio.ui('fail');
+      if (reason !== 'CRASHED — CHAIN BROKEN') this.audio.ui('fail');
     };
-    this.skills.onSkill = () => this.audio.ui('skill');
+    this.skills.onSkill = (name) => {
+      if (name !== 'WRECKED' && name !== 'WRECKER' && name !== 'SUPER WRECKER' && name !== 'TRADE PAINT') this.audio.ui('skill');
+    };
     this.collision.onSmash = (o, phys, speed) => this.onSmash(o, phys, speed);
     onProgress?.(0.93, 'Detailing the cars');
     await carAssetsReady;
@@ -345,6 +352,7 @@ export class Game {
     this.post.setBloom(Q.bloom);
     this.post.setQuality({ msaa: Q.msaa, scale: 1 });
     this.weather?.setQuality(q);
+    this.effects?.setQuality(q);
     if (!first && this.world?.vegetation) {
       this.world.vegetation.quality = Q.veg;
       this.world.vegetation.update(this.camera.position, true);
@@ -835,8 +843,9 @@ export class Game {
   // alone is the only choice. `busy` when the world already has a race open or running.
   inviteOption(def) {
     const n = this.net;
-    if (n.state !== 'connected' || n.humanCount() === 0) return null;
-    return { drivers: n.humanCount(), busy: !!n.lobby, invite: () => this.createOnlineRace(def) };
+    const real = n.realHumanCount();
+    if (n.state !== 'connected' || real === 0) return null;
+    return { drivers: real, busy: !!n.lobby, invite: () => this.createOnlineRace(def) };
   }
 
   // A shared race: a lobby everyone in the world is invited to (J to join; the host's J
@@ -894,14 +903,17 @@ export class Game {
 
   tick() {
     const now = performance.now();
-    let dt = (now - this.last) / 1000;
+    const frameSeconds = Math.max(0, (now - this.last) / 1000);
+    const dt = Math.min(frameSeconds, 0.1);
     this.last = now;
-    if (dt > 0.1) dt = 0.1;
     this.fps += (1 / Math.max(dt, 1e-3) - this.fps) * 0.05;
     this.frame++;
+    const dentBudget = this.dentBudget ?? (this.dentBudget = { vertices: 0 });
+    dentBudget.vertices = DENT_FRAME_BUDGET;
     this.time += dt;
     const input = this.input;
     input.poll();
+    if (!input.textFocus && input.hit('physicsDebug')) this.physicsDebug.toggle();
 
     const driving = (this.state === 'freeroam' || this.state === 'race') && !this.paused;
     if (this.state === 'title') {
@@ -931,9 +943,9 @@ export class Game {
     if (driving && !this.paused) {
       const rewinding = !this.race.active?.online && (input.key('rewind') || !!(input.gamepad && input.padButtons[2]));
       if (rewinding && !this.rewind.active) this.rewind.start();
-      if (!this.rewind.update(dt, rewinding)) this.updateDriving(dt);
+      if (!this.rewind.update(dt, rewinding, dentBudget)) this.updateDriving(dt, dentBudget);
     } else {
-      for (const v of this.vehicles) v.syncVisual(1);
+      for (const v of this.vehicles) v.syncVisual(1, dentBudget);
       // Physics resets with a small drop clearance. Settle only the title-screen
       // visual onto the surface; driving keeps the original physics pose.
       if (this.state === 'title' || this.state === 'naming') {
@@ -969,7 +981,7 @@ export class Game {
     this.world.update(dt, this.camera, this.env);
     this.props.update(dt, this.env);
     this.cityLife.update(dt);
-    if (this.state === 'environment-inspection') this.traffic.update(dt, this.player);
+    if (this.state === 'environment-inspection') this.traffic.update(dt, this.player, 1, dentBudget);
     this.updateCarDetail(dt);
     for (const m of this.markers) {
       m.obj.userData.beam.material.uniforms.time.value = this.time;
@@ -978,10 +990,12 @@ export class Game {
     }
     for (const v of this.vehicles) v.updateLights(dt, this.env.lightsOn, v.physics.gear < 0, v.physics.input.brake > 0.1 && v.physics.gear >= 0);
     // particles dim under a storm sky like everything else, and flare with the lightning
+    this.effects.syncEnvironment(this.env, this.weather.lamp(), this.player, this.weather.climate);
     this.effects.update(dt, 0.1 + (1 - this.env.nightFactor) * (1 - 0.5 * (this.env.climate?.dark ?? 0)) + this.env.flash * 0.6);
     this.net.update(dt);
     this.updateAudio(dt);
     this.updateHUD(dt);
+    this.physicsDebug.update(dt, this.player.physics, frameSeconds);
     // fade + post
     this.fade += (this.fadeTarget - this.fade) * Math.min(1, dt * 9);
     this.post.uniforms.fade.value = this.fade;
@@ -1094,14 +1108,14 @@ export class Game {
     setTimeout(() => this.chatBox.querySelector('input').focus(), 0);
   }
 
-  updateDriving(dt) {
+  updateDriving(dt, dentBudget) {
     const input = this.input;
     const p = this.player.physics;
     const racing = this.race.active;
     const frozen = racing && (racing.state === 'intro' || racing.state === 'countdown');
     // a menu or the map open over an online race: the keys belong to the menu
     const inMenu = this.menus.open || this.worldMap.open;
-    const ctl = inMenu ? NO_DRIVING : input.driving(dt);
+    const ctl = inMenu ? NO_DRIVING : input.driving();
     p.input.throttle = frozen ? 0 : ctl.throttle;
     p.input.brake = frozen ? 1 : ctl.brake;
     p.input.steer = ctl.steer;
@@ -1143,8 +1157,8 @@ export class Game {
     }
     if (steps >= 10) this.accumulator = 0;
     const alpha = this.accumulator / STEP;
-    for (const v of this.vehicles) v.syncVisual(alpha);
-    this.traffic.update(dt, this.player);
+    for (const v of this.vehicles) v.syncVisual(alpha, dentBudget);
+    this.traffic.update(dt, this.player, alpha, dentBudget);
     this.stunts.update(dt);
     this.rewind.record(dt);
     this.updateGPS(dt);
@@ -1154,14 +1168,13 @@ export class Game {
     if (impact > 4) {
       this.gameCam.addShake(Math.min(1, impact / 20));
       this.audio.impact(impact);
-      if (impact > 11) this.audio.crunch(Math.min(1, (impact - 8) / 20));
       if (impact > 9) this.save.data.stats.crashes++;
     }
     p.lastImpact = 0;
     // sparks where the body actually touched, and a scrape while sliding along something
     if (p.scrape > 2.5 || impact > 4) {
       const sp = impact > 4 ? p.impactPoint : p.scrapePoint;
-      this.effects.sparksAt(sp.x, sp.y, sp.z, p.vel.x, p.vel.z, impact > 4 ? Math.min(40, impact * 3) : Math.min(6, p.scrape * 0.3));
+      this.effects.sparksAt(sp.x, sp.y, sp.z, p.vel.x, p.vel.z, impact > 4 ? impact : p.scrape, dt, impact > 4);
     }
     this.audio.updateScrape(p.scrape > 2.5 ? Math.min(1, (p.scrape - 2) / 12) : 0, p.speed);
     p.scrape = 0;
@@ -1262,13 +1275,16 @@ export class Game {
     if (!a.ready) return;
     const p = this.player.physics;
     const spec = this.player.spec;
-    const active = (this.state === 'freeroam' || this.state === 'race') && !this.paused;
+    const active = (this.state === 'freeroam' || this.state === 'race') && !this.paused && !this.rewind.active;
     const inCab = this.player.interior ? 1 : 0;
     const eo = this._engineOpts || (this._engineOpts = {});
-    eo.cut = p.revLimiter > 0;
-    eo.shift = p.justShifted || 0;
+    eo.cut = active && p.revLimiter > 0;
+    eo.impact = active && p.shiftHold > 0;
+    eo.shift = active && !eo.impact && p.justShifted ? p.shiftSound : 0;
+    eo.matchRpm = eo.shift < 0 ? p.shiftMatchRpm : 0;
     eo.interior = inCab;
-    a.updateEngine('player', p.rpm, active ? p.throttleOut : 0.08, 0, spec.turbo ? p.boost : null, active ? 1 : this.state === 'title' ? 0.25 : 0.35, null, spec, eo);
+    const load = active ? clamp(p.native.audioDriveForce / (p.mass * 5), 0, 1) : 0;
+    a.updateEngine('player', p.rpm, active ? p.throttleOut : 0.08, load, spec.turbo && active ? p.boost : null, active ? 1 : this.state === 'title' ? 0.25 : 0.35, null, spec, eo);
     let slip = 0,
       n = 0;
     for (const w of p.wheels)
@@ -1276,7 +1292,7 @@ export class Game {
         slip = Math.max(slip, w.slip > 0.4 ? (w.slip - 0.4) / 0.6 : 0);
         n++;
       }
-    a.updateEnv(active ? p.speed : 0, active && p.speed > 3 ? slip : 0, p.offroadFactor, n > 0, inCab, active ? p.kerbFactor || 0 : 0);
+    a.updateEnv(active ? p.speed : 0, active && p.speed > 3 ? slip * (eo.impact ? 0.32 : 1) : 0, p.offroadFactor, n > 0, inCab, active ? p.kerbFactor || 0 : 0);
     const cam = this.camera;
     const fwd = this._lf || (this._lf = new THREE.Vector3());
     a.setListener(cam.position, fwd.set(0, 0, -1).applyQuaternion(cam.quaternion), cam.up);
@@ -1307,7 +1323,9 @@ export class Game {
       if (!r) continue;
       const id = r.audioId || (r.audioId = 'ai' + r.v.root.id);
       if (!a.engines.has(id)) a.createEngine(id, r.v.spec.sound, true, r.v.spec);
-      a.updateEngine(id, r.v.physics.rpm, r.v.physics.throttleOut, 0, null, 0.9, r.v.physics.pos);
+      const rp = r.v.physics;
+      a.updateEngine(id, rp.rpm, rp.throttleOut, clamp(rp.native.audioDriveForce / (rp.mass * 5), 0, 1),
+        rp.spec.turbo ? rp.boost : null, 0.9, rp.pos);
     }
   }
 

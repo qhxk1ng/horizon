@@ -42,6 +42,7 @@ export class World extends DurableObject {
       this.hub = new WorldHub({
         id,
         cap,
+        bots: id === 1,
         build: this.env.BUILD_ID || 'dev',
         log: true,
         settings: this.saved,

@@ -132,7 +132,7 @@ let BUILD = 'dev';
 try {
   BUILD = JSON.parse(await fsp.readFile(join(ROOT, 'version.json'), 'utf8')).build || 'dev';
 } catch {}
-mp = attachMultiplayer(server, { log: true, build: BUILD, db });
+mp = attachMultiplayer(server, { log: true, build: BUILD, db, bots: true });
 
 server.listen(PORT, HOST, async () => {
   try {

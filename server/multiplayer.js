@@ -9,7 +9,7 @@ import { parseCookies, SESSION_COOKIE } from './auth.js';
 
 export { PROTOCOL } from './hub.js';
 
-export function attachMultiplayer(httpServer, { path = '/ws', log = false, build = 'dev', cap, db = getDb() } = {}) {
+export function attachMultiplayer(httpServer, { path = '/ws', log = false, build = 'dev', cap, db = getDb(), bots = false } = {}) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024, perMessageDeflate: false });
   const worlds = new Map();
   const saved = new Map(); // world settings outlive an empty world while the server runs
@@ -23,7 +23,7 @@ export function attachMultiplayer(httpServer, { path = '/ws', log = false, build
   const heartbeat = setInterval(() => {
     const active = [];
     for (const [worldId, w] of worlds) {
-      for (const c of w.clients) active.push([worldId, c.id]);
+      for (const c of w.clients) if (!c.bot) active.push([worldId, c.id]);
     }
     Promise.resolve(db.heartbeatPresence(podId, active)).catch(() => {});
   }, 15000);
@@ -32,11 +32,14 @@ export function attachMultiplayer(httpServer, { path = '/ws', log = false, build
   const worldFor = (n) => {
     let w = worlds.get(n);
     if (!w) {
+      const hasBots = bots && n === 1;
       w = new World({
         id: n,
         build,
         cap,
         log,
+        bots: hasBots,
+        keepAliveEmpty: hasBots,
         settings: saved.get(n),
         onSettings: (s) => saved.set(n, s),
         onChat: (client, message) => {
@@ -90,12 +93,13 @@ export function attachMultiplayer(httpServer, { path = '/ws', log = false, build
         onLeave: (client) => {
           Promise.resolve(db.removePresence({ podId, worldId: n, socketId: client.id })).catch(() => {});
         },
-        onEmpty: (empty) => worlds.get(n) === empty && worlds.delete(n),
+        onEmpty: (empty) => worlds.get(n) === empty && !empty.keepAliveEmpty && worlds.delete(n),
       });
       worlds.set(n, w);
     }
     return w;
   };
+  if (bots) worldFor(1);
 
   httpServer.on('upgrade', (req, socket, head) => {
     let url;

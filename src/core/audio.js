@@ -68,7 +68,7 @@ export class AudioEngine {
           .addModule(engineWorkletUrl)
           .then(() => {
             this.worklet = true;
-            for (const [id, e] of this.engines) if (!e.node) this.upgradeEngine(id, e);
+            for (const [id, e] of this.engines) if (!e.node && e.pr.cyl) this.upgradeEngine(id, e);
           })
           .catch((err) => console.warn('[horizon] engine worklet unavailable; using oscillator engines', err))
       : null;
@@ -100,11 +100,11 @@ export class AudioEngine {
     this.squealBP = ctx.createBiquadFilter();
     this.squealBP.type = 'bandpass';
     this.squealBP.frequency.value = 1100;
-    this.squealBP.Q.value = 7;
+    this.squealBP.Q.value = 4.6;
     const bp2 = ctx.createBiquadFilter();
     bp2.type = 'bandpass';
     bp2.frequency.value = 2300;
-    bp2.Q.value = 9;
+    bp2.Q.value = 5.4;
     this.squealGain = ctx.createGain();
     this.squealGain.gain.value = 0;
     tn.connect(this.squealBP).connect(this.squealGain);
@@ -183,18 +183,11 @@ export class AudioEngine {
     this.scrapeBP.frequency.setTargetAtTime(1800 + Math.min(speed, 40) * 45 + Math.random() * 400, t, 0.03);
   }
 
-  // heavy hit: body panels and glass
-  crunch(strength) {
-    const s = clamp(strength, 0, 1);
-    this.burst({ freq: 900, q: 0.6, dur: 0.25 + s * 0.2, gain: 0.5 * s });
-    this.burst({ freq: 5200, q: 1.2, type: 'bandpass', dur: 0.12 + s * 0.15, gain: 0.18 * s, attack: 0.004 });
-  }
-
   // --------------------------------------------------------------- engines
   createEngine(id, profileName, positional = false, spec = null) {
     if (!this.ready) return null;
-    if (this.worklet) return this.createWorkletEngine(id, profileName, positional, spec);
-    const e = this.createOscEngine(id, profileName, positional);
+    if (this.worklet && profileName !== 'ev') return this.createWorkletEngine(id, profileName, positional, spec);
+    const e = this.createOscEngine(id, profileName, positional, spec);
     if (e) Object.assign(e, { profileName, spec, positional });
     return e;
   }
@@ -233,9 +226,9 @@ export class AudioEngine {
     this.createWorkletEngine(id, old.profileName, old.positional, old.spec);
   }
 
-  createOscEngine(id, profileName, positional = false) {
+  createOscEngine(id, profileName, positional = false, spec = null) {
     const ctx = this.ctx;
-    const pr = PROFILES[profileName] || PROFILES.v8;
+    const pr = PROFILES[profileName] ?? { ...PROFILES.v8, cyl: engineProfile(profileName, spec).fire.length };
     const out = ctx.createGain();
     out.gain.value = 0;
     let dest = this.engineBus;
@@ -252,7 +245,7 @@ export class AudioEngine {
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
     lp.frequency.value = pr.cutoff;
-    lp.Q.value = 1.2;
+    lp.Q.value = 0.72;
     const shaper = ctx.createWaveShaper();
     shaper.curve = makeShaper(pr.drive);
     shaper.oversample = '2x';
@@ -273,7 +266,7 @@ export class AudioEngine {
       e.oscs.push(mk('sine', 0.35), mk('triangle', 0.12), mk('sine', 0.08));
       lp.frequency.value = 5000;
     } else {
-      e.oscs.push(mk('sawtooth', pr.saw), mk('sawtooth', pr.sub), mk('square', pr.sq), mk('sawtooth', pr.saw * 0.35));
+      e.oscs.push(mk('sawtooth', pr.saw), mk('triangle', pr.sub), mk('triangle', pr.sq), mk('sawtooth', pr.saw * 0.22));
       // combustion noise
       const n = this.noiseSource();
       const bp = ctx.createBiquadFilter();
@@ -282,6 +275,7 @@ export class AudioEngine {
       const ng = ctx.createGain();
       ng.gain.value = pr.noise;
       n.connect(bp).connect(ng).connect(pre);
+      e.noise = n;
       e.noiseBP = bp;
       e.noiseG = ng;
       // roughness: amplitude modulation at half firing freq
@@ -325,14 +319,16 @@ export class AudioEngine {
         e.oscs.forEach((x) => x.o.stop());
         e.turbo.o.stop();
         if (e.lfo) e.lfo.stop();
+        e.noise?.stop();
         e.out.disconnect();
+        e.panner?.disconnect();
       }, 300);
     } catch {}
     this.engines.delete(id);
   }
 
-  // opts: { cut (ignition cut: rev limiter / shift), shift (+1/-1 on a gear change),
-  //         interior (0..1, heard from the driver's seat) }
+  // A shift event can include the target RPM for a rev match. Impact recovery
+  // leaves the engine running but suppresses gearbox and overrun transients.
   updateEngine(id, rpm, throttle, load, boost, volume = 1, pos = null, spec = null, opts = null) {
     const e = this.engines.get(id);
     if (!e || !this.ready) return;
@@ -342,16 +338,20 @@ export class AudioEngine {
       const m = e.last;
       m.rpm = rpm;
       m.throttle = throttle;
+      m.load = load;
+      m.boost = boost ?? 0;
       m.gain = volume;
       m.cut = !!opts?.cut;
+      m.impact = !!opts?.impact;
       m.interior = opts?.interior ?? 0;
       m.shift = opts?.shift || 0;
+      m.matchRpm = opts?.matchRpm || 0;
       e.node.port.postMessage(m);
       if (pos && e.panner) this.placePanner(e.panner, pos, t);
       return;
     }
     const pr = e.pr;
-    const tc = 0.02;
+    const tc = opts?.impact ? 0.1 : 0.036;
     if (pr.cyl === 0) {
       const f = 60 + rpm * 0.055;
       e.oscs[0].o.frequency.setTargetAtTime(f, t, tc);
@@ -367,21 +367,25 @@ export class AudioEngine {
       e.noiseBP.frequency.setTargetAtTime(f * 3.2, t, tc);
       e.noiseG.gain.setTargetAtTime(pr.noise * (0.3 + throttle * 0.9), t, 0.03);
       e.lfo.frequency.setTargetAtTime(f * 0.5, t, tc);
-      const cutoff = pr.cutoff * (0.55 + throttle * 0.9) + rpm * 0.25;
+      const cutoff = pr.cutoff * (0.55 + throttle * 0.68 + load * 0.25) + rpm * (opts?.interior ? 0.10 : 0.21);
       e.lp.frequency.setTargetAtTime(clamp(cutoff, 200, 9000), t, 0.03);
       const vol = (0.1 + throttle * 0.2 + (rpm / 9000) * 0.1) * volume;
       e.out.gain.setTargetAtTime(vol, t, 0.04);
       // exhaust pops when lifting at high rpm
-      if (e.throttle > 0.7 && throttle < 0.15 && rpm > 4000) e.pops = 0.9;
+      if (opts?.impact) e.pops = 0;
+      else if (e.throttle > 0.7 && throttle < 0.15 && rpm > 4000) e.pops = 0.32;
       if (e.pops > 0 && Math.random() < 0.25) this.pop(volume * 0.7, e.panner);
-      e.pops = Math.max(0, e.pops - 0.016);
+      e.pops = Math.max(0, e.pops - 0.026);
     }
     // turbo whistle + blow-off
     if (boost !== undefined && boost !== null) {
       e.turbo.o.frequency.setTargetAtTime(1800 + boost * 5200, t, 0.05);
       e.turbo.g.gain.setTargetAtTime(boost * 0.03 * volume, t, 0.05);
-      if (e.boost > 0.6 && throttle < 0.1) this.blowOff(volume * e.boost, e.panner);
+      if (!opts?.impact && e.boost > 0.6 && throttle < 0.1) this.blowOff(volume * e.boost, e.panner);
       e.boost = throttle < 0.1 ? 0 : boost;
+    } else {
+      e.turbo.g.gain.setTargetAtTime(0, t, 0.05);
+      e.boost = 0;
     }
     e.throttle = throttle;
     if (pos && e.panner) this.placePanner(e.panner, pos, t);
@@ -501,10 +505,14 @@ export class AudioEngine {
   }
 
   impact(strength) {
-    const s = clamp(strength / 20, 0.1, 1);
-    this.burst({ freq: 380, q: 0.7, dur: 0.35 + s * 0.3, gain: 0.9 * s });
-    this.burst({ freq: 2400, q: 2, type: 'bandpass', dur: 0.15, gain: 0.25 * s });
-    this.tone(70, 0.25, 0.5 * s, 'sine', 40);
+    if (!this.ready) return;
+    const now = this.ctx.currentTime;
+    if (now < (this.nextImpactSound ?? 0)) return;
+    this.nextImpactSound = now + 0.095;
+    const s = clamp(strength / 23, 0.14, 1);
+    this.burst({ freq: 175 + 125 * s, q: 0.68, dur: 0.19 + s * 0.22, gain: 1.75 * s });
+    this.burst({ freq: 650 + 640 * s, q: 0.85, type: 'bandpass', dur: 0.08 + s * 0.12, gain: 0.72 * s });
+    if (strength > 11) this.burst({ freq: 3850, q: 1.05, type: 'bandpass', dur: 0.15 + s * 0.1, gain: 0.22 * s, attack: 0.006 });
   }
 
   smash() {

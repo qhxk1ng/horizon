@@ -53,6 +53,8 @@ update them when changing dependencies.
 | Component | Version | License / bundled notice |
 | --- | --- | --- |
 | [Three.js](https://github.com/mrdoob/three.js) | 0.186.1 | [MIT](public/licenses/three.txt) |
+| [DrivePhysicsLab](https://github.com/WIKKIwk/DrivePhysicsLab) | 0.2.0-rc.2 | [MIT](public/licenses/drive-physics-lab.txt) |
+| [Rapier JavaScript and WASM](https://github.com/dimforge/rapier.js), bundled in DrivePhysicsLab | 0.21.0 | [Apache License 2.0](public/licenses/rapier.txt) |
 | [polygon-clipping](https://github.com/mfogel/polygon-clipping) | 0.15.7 | [MIT](public/licenses/polygon-clipping.txt) |
 | [splaytree](https://github.com/w8r/splaytree) | 3.2.3 | [MIT](public/licenses/splaytree.txt) |
 | [robust-predicates](https://github.com/mourner/robust-predicates) | 3.0.3 | [Unlicense](public/licenses/robust-predicates.txt) |

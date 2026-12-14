@@ -20,23 +20,26 @@ const FLAT = {
 export function measureLaunch(spec, limit = 30) {
   const dt = 1 / PHYSICS_HZ;
   const p = new VehiclePhysics(spec, FLAT);
-  p.reset(0, 0, 0, 0);
-  p.pos.y = spec.cgH + 0.02;
-  // settle on the suspension before the launch
-  for (let i = 0; i < PHYSICS_HZ / 2; i++) p.step(dt);
-  p.input.throttle = 1;
-  let t = 0,
-    t100 = null,
-    t200 = null;
-  while (t < limit && t200 === null) {
-    p.step(dt);
-    t += dt;
-    const kmh = p.forwardSpeed * 3.6;
-    if (t100 === null && kmh >= 100) t100 = t;
-    if (kmh >= 200) t200 = t;
-    if (t100 !== null && t > t100 + 4 && spec.topKmh < 205) break;
+  try {
+    p.reset(0, 0, 0, 0);
+    p.pos.y = spec.cgH + 0.02;
+    for (let i = 0; i < PHYSICS_HZ / 2; i++) p.step(dt);
+    p.input.throttle = 1;
+    let t = 0;
+    let t100 = null;
+    let t200 = null;
+    while (t < limit && t200 === null) {
+      p.step(dt);
+      t += dt;
+      const kmh = p.forwardSpeed * 3.6;
+      if (t100 === null && kmh >= 100) t100 = t;
+      if (kmh >= 200) t200 = t;
+      if (t100 !== null && t > t100 + 4 && spec.topKmh < 205) break;
+    }
+    return { t100, t200 };
+  } finally {
+    p.dispose();
   }
-  return { t100, t200 };
 }
 
 let measured = false;

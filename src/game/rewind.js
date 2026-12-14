@@ -26,6 +26,8 @@ function snapVehicle(v, s) {
     s.wheels[i][2] = w.angle;
   }
   Object.assign(s.damage, p.damage);
+  s.dents = p.dents;
+  s.crashTime = p.crashTime;
   return s;
 }
 
@@ -41,10 +43,17 @@ function applyVehicle(s) {
   for (let i = 0; i < 4; i++) {
     const w = s.wheels[i];
     p.wheels[i].compression = p.wheels[i].prevCompression = w[0];
+    p.wheels[i].suspLen = p.wheels[i].rest - w[0];
     p.wheels[i].omega = w[1];
     p.wheels[i].angle = w[2];
   }
   Object.assign(p.damage, s.damage);
+  p.dents = s.dents;
+  p.crashTime = s.crashTime;
+  p.impactCooldown = 0;
+  p.shiftHold = p.shiftTimer = p.justShifted = p.shiftSound = p.shiftMatchRpm = 0;
+  p.recoverGear = false;
+  p.crashParts.clear();
   p.updateDamageEffects();
   s.v.saveState();
 }
@@ -116,7 +125,7 @@ export class Rewind {
   }
 
   // step back through history while held; returns true while rewinding
-  update(dt, held) {
+  update(dt, held, dentBudget) {
     if (!this.active) return false;
     if (!held) {
       this.stop();
@@ -139,7 +148,7 @@ export class Rewind {
       race.nextCp = f.nextCp;
       this.game.race.updateGates();
     }
-    for (const s of f.vehicles) s.v.syncVisual(1);
+    for (const s of f.vehicles) s.v.syncVisual(1, dentBudget);
     return true;
   }
 

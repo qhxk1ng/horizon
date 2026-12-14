@@ -4,6 +4,7 @@ import { VehiclePhysics } from './vehiclephysics.js';
 import { buildCar } from './carmodel.js';
 import { setInteriorView } from './cockpit.js';
 import { clamp } from '../core/math.js';
+import { BodyDents, CrashPartVisuals } from './crash-visuals.js';
 
 export class Vehicle {
   constructor(spec, world, paint = {}, opts = {}) {
@@ -17,6 +18,7 @@ export class Vehicle {
     this.buildModel();
     this.prevPos = new THREE.Vector3();
     this.prevQuat = new THREE.Quaternion();
+    this.prevWheelPose = new Float64Array(12);
     this.lightsOn = false;
     this.braking = 0;
     this.headLights = null;
@@ -25,6 +27,7 @@ export class Vehicle {
 
   buildModel() {
     if (this.model) {
+      this.dentVisual.dispose();
       this.root.remove(this.model.group);
       this.model.dispose();
       this.model.paintMat.dispose();
@@ -33,6 +36,7 @@ export class Vehicle {
     this.model.group.position.copy(this.physics.cgModel).negate();
     if (this.interior) setInteriorView(this.model, true);
     this.root.add(this.model.group);
+    this.dentVisual = new BodyDents(this.root, this.model.damageMeshes ?? this.model.merged);
     // the authored car brings its own low-poly shadow caster
     if (!this.model.group.userData.visualAsset)
       this.model.group.traverse((o) => {
@@ -48,6 +52,7 @@ export class Vehicle {
 
   setPaint(paint) {
     this.paint = { ...this.paint, ...paint };
+    this.partVisuals?.material.color.set(this.paint.color);
     this.buildModel();
     if (this.headLights) {
       this.model.group.add(this.headLights.group);
@@ -71,17 +76,22 @@ export class Vehicle {
 
   place(x, z, heading, y = null) {
     this.physics.reset(x, z, heading, y);
-    this.prevPos.copy(this.physics.pos);
-    this.prevQuat.copy(this.physics.quat);
+    this.saveState();
     this.syncVisual(1);
   }
 
   saveState() {
     this.prevPos.copy(this.physics.pos);
     this.prevQuat.copy(this.physics.quat);
+    for (let i = 0; i < 4; i++) {
+      const w = this.physics.wheels[i];
+      this.prevWheelPose[i * 3] = w.suspLen;
+      this.prevWheelPose[i * 3 + 1] = w.steer;
+      this.prevWheelPose[i * 3 + 2] = w.angle;
+    }
   }
 
-  syncVisual(alpha) {
+  syncVisual(alpha, dentBudget) {
     const p = this.physics;
     this.root.position.lerpVectors(this.prevPos, p.pos, alpha);
     this.root.quaternion.slerpQuaternions(this.prevQuat, p.quat, alpha);
@@ -89,24 +99,37 @@ export class Vehicle {
     for (let i = 0; i < 4; i++) {
       const w = p.wheels[i];
       const mw = this.model.wheels[i];
-      mw.steer.position.y = w.local.y - w.suspLen + cgH;
-      if (w.front) mw.steer.rotation.y = -w.steer;
-      mw.spin.rotation.x = w.angle;
+      const prev = this.prevWheelPose;
+      mw.steer.position.y = w.local.y - THREE.MathUtils.lerp(prev[i * 3], w.suspLen, alpha) + cgH;
+      if (w.front) mw.steer.rotation.y = -THREE.MathUtils.lerp(prev[i * 3 + 1], w.steer, alpha);
+      const spin = prev[i * 3 + 2];
+      const turn = THREE.MathUtils.euclideanModulo(w.angle - spin + Math.PI, 2 * Math.PI) - Math.PI;
+      mw.spin.rotation.x = spin + turn * alpha;
     }
     // steering wheel: counter-clockwise (about the column, towards the driver) turns left
     const sw = this.model.steeringWheel;
     if (sw) sw.rotation.z = -p.steerAngle * (this.spec.style.cockpit?.ratio ?? 14);
     if (this.interior) this.model.updateCockpit?.(p.forwardSpeed * 3.6, p.rpm, this.lightsOn);
+    const showDamage = p.damageMode !== 'off';
+    this.dentVisual.sync(showDamage ? p.dents : null, dentBudget);
+    if (showDamage && p.crashParts.items.length && !this.partVisuals) {
+      this.partVisuals = new CrashPartVisuals(this.paint.color);
+    }
+    this.partVisuals?.sync(this.root.parent, showDamage ? p.crashParts.items : null, alpha);
   }
 
   updateLights(dt, nightLights, reverse, braking) {
     const L = this.model.lights;
+    const damage = this.physics.damage;
+    const visibleDamage = this.physics.damageMode !== 'off';
+    const frontPower = visibleDamage ? 1 - 0.82 * clamp((damage.front - 0.3) / 0.7, 0, 1) : 1;
+    const rearPower = visibleDamage ? 1 - 0.82 * clamp((damage.rear - 0.3) / 0.7, 0, 1) : 1;
     this.lightsOn = nightLights;
     this.braking += ((braking ? 1 : 0) - this.braking) * Math.min(1, dt * 18);
-    L.tailMat.emissiveIntensity = (nightLights ? 1.4 : 0.5) + this.braking * 5.5;
-    L.revMat.emissiveIntensity = reverse ? 3 : 0;
-    L.headMat.emissiveIntensity = nightLights ? 6 : 1.4;
-    if (this.headLights) for (const l of this.headLights.lights) l.intensity = nightLights ? 90 : 0;
+    L.tailMat.emissiveIntensity = ((nightLights ? 1.4 : 0.5) + this.braking * 5.5) * rearPower;
+    L.revMat.emissiveIntensity = reverse ? 3 * rearPower : 0;
+    L.headMat.emissiveIntensity = (nightLights ? 6 : 1.4) * frontPower;
+    if (this.headLights) for (const l of this.headLights.lights) l.intensity = nightLights ? 90 * frontPower : 0;
   }
 
   get position() {
@@ -114,6 +137,9 @@ export class Vehicle {
   }
 
   dispose() {
+    this.dentVisual.dispose();
+    this.partVisuals?.dispose();
+    this.physics?.dispose();
     this.root.parent?.remove(this.root);
     this.model.dispose();
     this.model.paintMat.dispose();

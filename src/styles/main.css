@@ -2131,3 +2131,18 @@ body.embed #ui {
   white-space: nowrap;
   border: 0;
 }
+.physics-debug {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  left: max(12px, env(safe-area-inset-left));
+  z-index: 30;
+  max-width: calc(100vw - 24px);
+  padding: 10px 12px;
+  margin: 0;
+  overflow: auto;
+  color: #f8f9ff;
+  background: rgb(10 13 21 / 92%);
+  border: 1px solid rgb(255 255 255 / 22%);
+  font: 12px/1.5 ui-monospace, monospace;
+  pointer-events: none;
+}

@@ -22,7 +22,7 @@ function multiplayerPlugin() {
         }
         next();
       });
-      if (server.httpServer) attachMultiplayer(server.httpServer, { log: true, db });
+      if (server.httpServer) attachMultiplayer(server.httpServer, { log: true, db, bots: true });
     },
     configurePreviewServer(server) {
       const db = getDb();
@@ -34,7 +34,7 @@ function multiplayerPlugin() {
         }
         next();
       });
-      if (server.httpServer) attachMultiplayer(server.httpServer, { log: true, build: BUILD_ID, db });
+      if (server.httpServer) attachMultiplayer(server.httpServer, { log: true, build: BUILD_ID, db, bots: true });
     },
     generateBundle() {
       this.emitFile({ type: 'asset', fileName: 'version.json', source: JSON.stringify({ build: BUILD_ID }) });

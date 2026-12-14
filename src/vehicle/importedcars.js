@@ -293,6 +293,7 @@ export function buildImportedCar(style, paint, paintMat) {
   let disposed = false, currentLevel = 0;
   return {
     group, body: bodyMeshes.find(mesh => mesh.material === paintMat), merged: bodyMeshes, paintMat, wheels, lights, preparePaint, steeringWheel,
+    damageMeshes: bodyMeshes.filter(mesh => !mesh.material.transparent && mesh.material.userData.cabinRole !== 'glass'),
     updateCockpit: cabin ? cabin.update : null,
     zF: style.WB/2+style.fo, zR: -style.WB/2-style.ro,
     setLodDistance(distance) {

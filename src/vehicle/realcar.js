@@ -491,6 +491,7 @@ export function buildRealCar(style, paint = {}, paintMat) {
     group,
     body: merged.find((mesh) => mesh.material === paintMat),
     merged,
+    damageMeshes: levels.flatMap(level => level.children.filter(mesh => mesh.material !== materials.glass)),
     paintMat,
     wheels,
     lights,

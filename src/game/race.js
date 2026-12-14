@@ -561,7 +561,7 @@ export class RaceManager {
   revWhileFrozen(dt) {
     const game = this.game;
     const p = game.player.physics;
-    const ctl = game.input.driving(dt);
+    const ctl = game.input.driving();
     const target = p.spec.idle + ctl.throttle * (p.spec.redline * 0.85 - p.spec.idle);
     p.rpm += (target - p.rpm) * Math.min(1, dt * (ctl.throttle > 0.1 ? 6 : 3));
     p.throttleOut = ctl.throttle;

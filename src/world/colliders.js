@@ -264,6 +264,8 @@ export class CollisionWorld {
     this.grid = new Map();
     this.smash = [];
     this.smashGrid = new Map();
+    this.driveSurfaces = [];
+    this.driveSurfaceGrid = new Map();
     this.onSmash = null;
     this._cand = [];
     this._scand = [];
@@ -323,6 +325,19 @@ export class CollisionWorld {
     return idx;
   }
 
+  addDriveSurface(vertices) {
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i < vertices.length; i += 3) {
+      minX = Math.min(minX, vertices[i]);
+      maxX = Math.max(maxX, vertices[i]);
+      minZ = Math.min(minZ, vertices[i + 2]);
+      maxZ = Math.max(maxZ, vertices[i + 2]);
+    }
+    const id = this.driveSurfaces.length;
+    this.driveSurfaces.push({ vertices, seen: 0 });
+    this.insert(this.driveSurfaceGrid, id, minX, minZ, maxX, maxZ);
+  }
+
   // candidate indices near (x, z); each index once (stamped, no allocation)
   query(grid, list, x, z, r, out) {
     out.length = 0;
@@ -348,7 +363,9 @@ export class CollisionWorld {
   // Resolve a vehicle against static geometry. Returns max impact speed (m/s).
   resolveVehicle(phys) {
     const sh = _shapeA.update(phys);
-    const cand = this.query(this.grid, this.statics, sh.c.x, sh.c.z, sh.bound + 1, this._cand);
+    const cand = this._cand;
+    if (phys.nativeScenery === this) cand.length = 0;
+    else this.query(this.grid, this.statics, sh.c.x, sh.c.z, sh.bound + 1, cand);
     let impact = 0;
     for (const i of cand) {
       const s = this.statics[i];
@@ -495,12 +512,12 @@ function respond(phys, hit, restitution, friction) {
     _J.addScaledVector(_t, -jt);
   }
   phys.applyImpulse(_J, _p);
-  phys.addDamage?.(_p, -vn);
+  phys.addDamage?.(_p, -vn, n);
   return -vn;
 }
 
 // Vehicle vs vehicle (b may be kinematic). Returns impact speed.
-export function resolveVehiclePair(a, b, bIsKinematic = false) {
+export function resolveVehiclePair(a, b, bIsKinematic = false, promote = null) {
   const A = _shapeA.update(a);
   const B = _shapeB.update(b);
   const dx = A.c.x - B.c.x,
@@ -522,15 +539,11 @@ export function resolveVehiclePair(a, b, bIsKinematic = false) {
   }
   if (best <= 0) return 0;
   _n.copy(_pairN);
-  const totalInv = 1 / a.mass + (bIsKinematic ? 0 : 1 / b.mass);
-  const shareA = 1 / a.mass / totalInv;
-  // separate horizontally (cars don't get lifted by each other's push-out)
-  const hn = Math.hypot(_n.x, _n.z) || 1;
-  a.pos.x += (_n.x / hn) * best * shareA;
-  a.pos.z += (_n.z / hn) * best * shareA;
-  if (!bIsKinematic) {
-    b.pos.x -= (_n.x / hn) * best * (1 - shareA);
-    b.pos.z -= (_n.z / hn) * best * (1 - shareA);
+  const verticalOverlap = Math.abs(dy) > 0.08;
+  // Once bodies overlap deeply, the nearest sampled face can point at
+  // the wrong side of the other car. Orient steep contacts by body height.
+  if (verticalOverlap && Math.abs(_n.y) > 0.65 && _n.y * dy < 0) {
+    _n.y = -_n.y;
   }
   // relative velocity at the contact
   _r.subVectors(_p, a.pos);
@@ -539,6 +552,27 @@ export function resolveVehiclePair(a, b, bIsKinematic = false) {
   _vb.crossVectors(b.angVel, _r2).add(b.vel);
   _v.sub(_vb);
   const vn = _v.dot(_n);
+  const promoted = bIsKinematic && promote && vn < 0 ? promote(-vn) : null;
+  if (promoted) {
+    b = promoted;
+    bIsKinematic = false;
+  }
+  const totalInv = 1 / a.mass + (bIsKinematic ? 0 : 1 / b.mass);
+  const shareA = 1 / a.mass / totalInv;
+  // Position corrections bypass Rapier's terrain contacts. Split the lateral
+  // correction by mass and leave vertical clearance to the upper car.
+  a.pos.x += _n.x * best * shareA;
+  a.pos.z += _n.z * best * shareA;
+  if (!bIsKinematic) {
+    b.pos.x -= _n.x * best * (1 - shareA);
+    b.pos.z -= _n.z * best * (1 - shareA);
+  }
+  if (verticalOverlap) {
+    const lift = best * Math.abs(_n.y);
+    if (dy > 0) a.pos.y += lift;
+    else if (!bIsKinematic) b.pos.y += lift;
+  }
+
   _t.copy(_v).addScaledVector(_n, -vn);
   const vt = _t.length();
   if (vt > 3 && vn > -5) {
@@ -555,11 +589,11 @@ export function resolveVehiclePair(a, b, bIsKinematic = false) {
     _J.addScaledVector(_t, -Math.min(0.3 * j, (vt / k) * 0.5));
   }
   a.applyImpulse(_J, _p);
-  a.addDamage?.(_p, -vn);
+  a.addDamage?.(_p, Math.sqrt(-vn * j / a.mass), _n);
   if (!bIsKinematic) {
     _J.negate();
     b.applyImpulse(_J, _p);
-    b.addDamage?.(_p, -vn);
+    b.addDamage?.(_p, Math.sqrt(-vn * j / b.mass), _pairN.copy(_n).negate());
   }
   return -vn;
 }

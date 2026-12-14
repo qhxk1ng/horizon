@@ -23,6 +23,7 @@ const KEYMAP = {
   chat: ['KeyY'],
   photo: ['KeyV'],
   tab: ['Tab'],
+  physicsDebug: ['F8'],
 };
 
 const PAD_MAP = { accept: 0, back: 1, handbrake: 0, camera: 3, rewind: 2, pause: 9, map: 8, shiftUp: 5, shiftDown: 4, reset: 11, lookBack: 10, horn: 12, lights: 13 };
@@ -34,13 +35,12 @@ export class Input {
     this.gamepad = null;
     this.padButtons = [];
     this.padPrev = [];
-    this.steerSmooth = 0;
     this.lastDevice = 'keyboard';
     this.enabled = true;
     this.textFocus = false;
     target.addEventListener('keydown', (e) => {
       if (this.textFocus) return;
-      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.code)) e.preventDefault();
+      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab', 'F8'].includes(e.code)) e.preventDefault();
       if (!this.down.has(e.code)) this.pressed.add(e.code);
       this.down.add(e.code);
       this.lastDevice = 'keyboard';
@@ -104,13 +104,12 @@ export class Input {
     this.pressed.clear();
   }
 
-  // driving controls, dt for keyboard steering smoothing
-  driving(dt) {
+  // The vehicle solver filters steering at the fixed physics timestep.
+  driving() {
     let throttle = this.key('throttle') ? 1 : 0;
     let brake = this.key('brake') ? 1 : 0;
     let steerRaw = (this.key('right') ? 1 : 0) - (this.key('left') ? 1 : 0);
     let handbrake = this.key('handbrake') ? 1 : 0;
-    let analog = false;
     const gp = this.gamepad;
     if (gp) {
       const ax = gp.axes[0] || 0;
@@ -118,7 +117,6 @@ export class Input {
       const sx = Math.abs(ax) < dz ? 0 : Math.sign(ax) * ((Math.abs(ax) - dz) / (1 - dz));
       if (Math.abs(sx) > 0.01) {
         steerRaw = Math.sign(sx) * Math.pow(Math.abs(sx), 1.35);
-        analog = true;
       }
       const rt = gp.buttons[7] ? gp.buttons[7].value : 0;
       const lt = gp.buttons[6] ? gp.buttons[6].value : 0;
@@ -126,15 +124,10 @@ export class Input {
       brake = Math.max(brake, lt);
       if (gp.buttons[0] && gp.buttons[0].pressed) handbrake = 1;
     }
-    // keyboard steering ramps in/out for smoother digital input
-    if (!analog) {
-      const rate = steerRaw === 0 ? 6.5 : Math.sign(steerRaw) !== Math.sign(this.steerSmooth) ? 9 : 3.6;
-      this.steerSmooth += clamp(steerRaw - this.steerSmooth, -rate * dt, rate * dt);
-    } else this.steerSmooth = steerRaw;
     const out = this._ctl || (this._ctl = { throttle: 0, brake: 0, steer: 0, handbrake: 0 });
     out.throttle = throttle;
     out.brake = brake;
-    out.steer = clamp(this.steerSmooth, -1, 1);
+    out.steer = clamp(steerRaw, -1, 1);
     out.handbrake = handbrake;
     return out;
   }

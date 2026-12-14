@@ -1,6 +1,6 @@
 // Procedural textures drawn on canvases / data arrays at load time (no image assets).
 import * as THREE from 'three';
-import { SimplexNoise, mulberry32, clamp } from '../core/math.js';
+import { SimplexNoise, mulberry32, clamp, smoothstep } from '../core/math.js';
 
 let maxAniso = 8;
 export function setMaxAnisotropy(a) {
@@ -570,20 +570,130 @@ export function makeGlowTexture(inner = 'rgba(255,255,255,1)', outer = 'rgba(255
   return finish(new THREE.CanvasTexture(c), { repeat: false });
 }
 
+// 4x4 atlas (512x512) of multi-channel procedural smoke puffs.
+// R/G: view-space billow normal, B: crevice AO / crest brightness, A: wispy puff alpha.
 export function makeSmokeTexture() {
-  const S = 256;
-  const c = canvas(S, S);
-  const g = c.getContext('2d');
-  const rnd = mulberry32(55);
-  for (let k = 0; k < 40; k++) {
-    const x = S / 2 + (rnd() - 0.5) * S * 0.4,
-      y = S / 2 + (rnd() - 0.5) * S * 0.4;
-    const r = S * (0.12 + rnd() * 0.22);
-    const grd = g.createRadialGradient(x, y, 0, x, y, r);
-    grd.addColorStop(0, 'rgba(255,255,255,0.22)');
-    grd.addColorStop(1, 'rgba(255,255,255,0)');
-    g.fillStyle = grd;
-    g.fillRect(0, 0, S, S);
+  const COLS = 4;
+  const TILE = 128;
+  const S = COLS * TILE;
+  const data = new Uint8Array(S * S * 4);
+  const H = new Float32Array(TILE * TILE);
+  const AO = new Float32Array(TILE * TILE);
+  const AL = new Float32Array(TILE * TILE);
+
+  for (let tile = 0; tile < COLS * COLS; tile++) {
+    const tx = tile % COLS;
+    const ty = Math.floor(tile / COLS);
+    const n = new SimplexNoise(mulberry32(55 + tile * 131));
+    const rnd = mulberry32(901 + tile * 257);
+
+    // Build 1 central core + 5 asymmetric outer lobes for a non-circular cloud silhouette.
+    const lobes = [{ cx: (rnd() - 0.5) * 0.14, cy: (rnd() - 0.5) * 0.14, rad: 0.48 + rnd() * 0.1, w: 1.0 }];
+    const baseAngle = rnd() * Math.PI * 2;
+    for (let j = 0; j < 5; j++) {
+      const a = baseAngle + (j / 5) * Math.PI * 2 + (rnd() - 0.5) * 0.55;
+      const dist = 0.22 + rnd() * 0.18;
+      lobes.push({ cx: Math.cos(a) * dist, cy: Math.sin(a) * dist, rad: 0.29 + rnd() * 0.15, w: 0.65 + rnd() * 0.3 });
+    }
+
+    for (let py = 0; py < TILE; py++) {
+      const y = ((py + 0.5) / TILE) * 2 - 1;
+      for (let px = 0; px < TILE; px++) {
+        const x = ((px + 0.5) / TILE) * 2 - 1;
+        const idx = py * TILE + px;
+        // Zero border ring keeps adjacent atlas tiles from bleeding across mip levels.
+        const edge = smoothstep(0.9, 0.64, Math.max(Math.abs(x), Math.abs(y)));
+        if (edge <= 0) {
+          H[idx] = 0;
+          AO[idx] = 0.85;
+          AL[idx] = 0;
+          continue;
+        }
+        const wx = x + n.fbm(x * 1.8 + 3.1, y * 1.8 - 2.4, 2) * 0.2;
+        const wy = y + n.fbm(x * 1.8 - 5.7, y * 1.8 + 4.2, 2) * 0.2;
+
+        let density = 0;
+        let peak = 0;
+        for (let j = 0; j < lobes.length; j++) {
+          const lb = lobes[j];
+          const d = Math.hypot(wx - lb.cx, wy - lb.cy) / lb.rad;
+          if (d >= 1) continue;
+          const v = smoothstep(1.0, 0.0, d) * lb.w;
+          density = 1 - (1 - density) * (1 - v * 0.82);
+          if (v > peak) peak = v;
+        }
+        if (density <= 0.002) {
+          H[idx] = 0;
+          AO[idx] = 0.85;
+          AL[idx] = 0;
+          continue;
+        }
+
+        const b1 = 1 - Math.abs(n.noise2(wx * 3.1 + 11.3, wy * 3.1 - 7.1));
+        const b2 = 1 - Math.abs(n.noise2(wx * 6.5 - 4.5, wy * 6.5 + 9.2));
+        const wisps = n.fbm(wx * 4.4 + 1.7, wy * 4.4 + 6.3, 3) * 0.5 + 0.5;
+        const billow = b1 * 0.62 + b2 * 0.38;
+
+        let alpha = clamp((density * 1.16 - (1 - billow) * 0.3 - (1 - wisps) * 0.14) * edge, 0, 1);
+        alpha = Math.pow(alpha, 1.12) * edge;
+
+        H[idx] = (peak * 0.62 + billow * 0.38) * edge;
+        AO[idx] = clamp(0.42 + 0.58 * billow * (0.52 + 0.48 * density), 0, 1);
+        AL[idx] = alpha;
+      }
+    }
+
+    for (let py = 0; py < TILE; py++) {
+      const y = ((py + 0.5) / TILE) * 2 - 1;
+      const ym = Math.max(0, py - 1);
+      const yp = Math.min(TILE - 1, py + 1);
+      for (let px = 0; px < TILE; px++) {
+        const x = ((px + 0.5) / TILE) * 2 - 1;
+        const xm = Math.max(0, px - 1);
+        const xp = Math.min(TILE - 1, px + 1);
+        const idx = py * TILE + px;
+        const a = AL[idx];
+        let nx = (H[py * TILE + xm] - H[py * TILE + xp]) * 5.2 + x * 0.42;
+        let ny = (H[ym * TILE + px] - H[yp * TILE + px]) * 5.2 + y * 0.42;
+        let nz = 1.0;
+        const inv = 1 / Math.hypot(nx, ny, nz);
+        nx *= inv;
+        ny *= inv;
+        nz *= inv;
+
+        const out = ((ty * TILE + py) * S + (tx * TILE + px)) * 4;
+        data[out] = clamp(Math.round((nx * 0.5 + 0.5) * 255), 0, 255);
+        data[out + 1] = clamp(Math.round((ny * 0.5 + 0.5) * 255), 0, 255);
+        data[out + 2] = clamp(Math.round(AO[idx] * 255), 0, 255);
+        data[out + 3] = clamp(Math.round(a * 255), 0, 255);
+      }
+    }
   }
-  return finish(new THREE.CanvasTexture(c), { repeat: false });
+
+  const tex = new THREE.DataTexture(data, S, S, THREE.RGBAFormat);
+  return finish(tex, { srgb: false, repeat: false, aniso: false, mip: true });
+}
+
+// Seamless turbulence map for smoke internal curl distortion (R/G) and edge erosion (B).
+export function makeSmokeDetailTexture(size = 256) {
+  const n = new SimplexNoise(mulberry32(9187));
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const dx = tileNoise(n, u, v, 4, 101) * 0.65 + tileNoise(n, u, v, 9, 107) * 0.35;
+      const dy = tileNoise(n, u, v, 4, 211) * 0.65 + tileNoise(n, u, v, 9, 223) * 0.35;
+      const b1 = 1 - Math.abs(periodicNoise(u, v, 5, 307));
+      const b2 = 1 - Math.abs(periodicNoise(u, v, 11, 313));
+      const erosion = clamp(b1 * 0.6 + b2 * 0.4, 0, 1);
+      const i = (y * size + x) * 4;
+      data[i] = clamp(Math.round((dx * 0.5 + 0.5) * 255), 0, 255);
+      data[i + 1] = clamp(Math.round((dy * 0.5 + 0.5) * 255), 0, 255);
+      data[i + 2] = clamp(Math.round(erosion * 255), 0, 255);
+      data[i + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  return finish(tex, { srgb: false, repeat: true, aniso: false, mip: true });
 }

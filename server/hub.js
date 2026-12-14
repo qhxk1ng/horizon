@@ -9,6 +9,7 @@
 // (worker/index.js) both hand it sockets that only need send(text) and close(code, reason).
 import { PROTOCOL, S, STATE_LEN, sendRateFor } from './protocol.js';
 import { CLIMATE_OPTIONS, pushChange, cleanLog } from '../src/world/climate.js';
+import { BotFleet } from './bots.js';
 
 export { PROTOCOL };
 // A Durable Object handles roughly 1,000 messages/s; sendRateFor keeps a full world under that.
@@ -107,11 +108,13 @@ export function worldNumber(v) {
 }
 
 export class World {
-  constructor({ id = 1, build = 'dev', cap = WORLD_CAP, log = false, onEmpty = null, settings = null, onSettings = null, onChat = null, onJoin = null, onLeave = null, onProfile = null } = {}) {
+  constructor({ id = 1, build = 'dev', cap = WORLD_CAP, log = false, bots = false, keepAliveEmpty = false, onEmpty = null, settings = null, onSettings = null, onChat = null, onJoin = null, onLeave = null, onProfile = null } = {}) {
     this.id = id;
     this.build = build;
     this.cap = cap;
     this.log = log;
+    this.botsEnabled = !!bots;
+    this.keepAliveEmpty = !!keepAliveEmpty;
     this.onEmpty = onEmpty;
     this.settings = worldSettings(settings);
     this.onSettings = onSettings; // the host may keep them across restarts
@@ -120,13 +123,16 @@ export class World {
     this.onLeave = onLeave;
     this.onProfile = onProfile;
     this.sockets = new Set(); // every open connection
-    this.clients = new Set(); // connections that said hello and joined the world
+    this.clients = new Set(); // connections that said hello and joined the world (plus always-online bots)
     this.race = null;
     this.nextId = 1;
     this.nextRace = 1;
     this.timer = null;
     this.reaper = null;
+    this.idleTimer = null;
     this.hz = sendRateFor(0); // how fast cars may send; lowered as the world fills
+    this.botFleet = this.botsEnabled ? new BotFleet(this) : null;
+    if (this.botFleet && this.keepAliveEmpty) this.startIdle();
   }
 
   // tell everyone when the world's population changes the send rate
@@ -145,8 +151,13 @@ export class World {
     return { world: this.id, players: this.clients.size, cap: this.cap };
   }
 
-  // The tick only runs while someone is connected, so an empty Durable Object can sleep.
+  // The tick only runs at 30 Hz while someone is connected; when empty with keepAliveEmpty,
+  // bots step lightly at 2 Hz so they stay continuously driving around the island.
   start() {
+    if (this.idleTimer) {
+      clearInterval(this.idleTimer);
+      this.idleTimer = null;
+    }
     if (this.timer) return;
     this.timer = setInterval(() => this.tick(), 1000 / TICK_HZ);
     this.reaper = setInterval(() => this.reap(), 5000);
@@ -154,10 +165,17 @@ export class World {
     if (this.reaper.unref) this.reaper.unref();
   }
 
+  startIdle() {
+    if (this.timer || this.idleTimer || !this.botFleet) return;
+    this.idleTimer = setInterval(() => this.botFleet?.step(now()), 500);
+    if (this.idleTimer.unref) this.idleTimer.unref();
+  }
+
   stop() {
     clearInterval(this.timer);
     clearInterval(this.reaper);
-    this.timer = this.reaper = null;
+    clearInterval(this.idleTimer);
+    this.timer = this.reaper = this.idleTimer = null;
   }
 
   connect(socket) {
@@ -194,7 +212,7 @@ export class World {
     this.disconnect(client);
     try {
       client.socket.close(code, reason);
-    } catch {}
+    } catch { }
   }
 
   disconnect(client) {
@@ -211,7 +229,8 @@ export class World {
     }
     if (this.sockets.size === 0) {
       this.stop();
-      this.onEmpty?.(this);
+      if (this.keepAliveEmpty) this.startIdle();
+      else this.onEmpty?.(this);
     }
   }
 
@@ -223,16 +242,17 @@ export class World {
   sendTo(client, obj) {
     try {
       client.socket.send(JSON.stringify(obj));
-    } catch {}
+    } catch { }
   }
 
   broadcast(obj, except = null) {
+    if (this.sockets.size === 0) return;
     const data = JSON.stringify(obj);
     for (const c of this.clients)
-      if (c !== except)
+      if (c !== except && !c.bot)
         try {
           c.socket.send(data);
-        } catch {}
+        } catch { }
   }
 
   message(client, data) {
@@ -328,9 +348,10 @@ export class World {
     client.name = cleanText(client.authPlayer?.name || msg.name, 16) || 'Driver' + client.id;
     client.car = cleanText(msg.car, 24) || 'gt3';
     client.paint = /^#[0-9a-fA-F]{6}$/.test(msg.paint) ? msg.paint : '#ff2d87';
-    const players = [...this.clients].map((c) => ({ id: c.id, name: c.name, car: c.car, paint: c.paint }));
+    const players = [...this.clients].map((c) => (c.bot ? { id: c.id, name: c.name, car: c.car, paint: c.paint, bot: true } : { id: c.id, name: c.name, car: c.car, paint: c.paint }));
     client.joined = true;
     this.clients.add(client);
+    if (this.botFleet) for (const b of this.botFleet.bots) b.driver.emitAccum = 0.05;
     this.retune();
     this.sendTo(client, { t: 'welcome', id: client.id, world: this.id, cap: this.cap, hz: this.hz, players, now: now(), protocol: PROTOCOL, settings: this.settings, race: this.race ? this.raceInfo(this.race) : null });
     this.broadcast({ t: 'join', p: { id: client.id, name: client.name, car: client.car, paint: client.paint } }, client);
@@ -365,6 +386,7 @@ export class World {
   // (S.age), so a repeated or late state never moves a car backwards.
   tick() {
     const t = now();
+    if (this.botFleet) this.botFleet.step(t);
     const states = [];
     for (const c of this.clients)
       if (c.fresh) {

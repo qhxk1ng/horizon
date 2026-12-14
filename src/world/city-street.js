@@ -70,6 +70,8 @@ export function buildStreets(ctx, plan) {
     let run = [];
     const flush = () => {
       if (run.length < 2) { run = []; return; }
+      const walkStart = target.pos.length;
+      const curbStart = curbs.pos.length;
       // Curb paint: red at both ends of every block face, random zones between.
       const len = run.length;
       const zones = [];
@@ -87,6 +89,12 @@ export function buildStreets(ctx, plan) {
         curbs.wall(a.p, b.p, road.width / 2 + CURB_IN, side, .0, .18, h, paint);
         if (!bay) gutters.quad(a.p, b.p, road.width / 2 - .3, road.width / 2 + CURB_IN, side, .035, .035, h, C('#55575a'), C('#4b4d50'), a.s, b.s);
       }
+      const walk = target.pos.slice(walkStart);
+      const curb = curbs.pos.slice(curbStart);
+      const surface = new Float32Array(walk.length + curb.length);
+      surface.set(walk);
+      surface.set(curb, walk.length);
+      props.game.collision.addDriveSurface(surface);
       gaps.push({ road, side, from: run[0].s, to: run[len - 1].s });
       run = [];
     };

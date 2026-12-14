@@ -6,6 +6,7 @@ import { TRAFFIC_SPECS, TRAFFIC_COLORS } from '../vehicle/trafficspecs.js';
 import { VehiclePhysics } from '../vehicle/vehiclephysics.js';
 import { resolveVehiclePair } from '../world/colliders.js';
 import { clamp } from '../core/math.js';
+import { BodyDents, CrashPartVisuals } from '../vehicle/crash-visuals.js';
 
 const COLORS = TRAFFIC_COLORS;
 const PER_STYLE = 16;
@@ -152,13 +153,16 @@ export class TrafficSystem {
     b.quat.setFromEuler(_e);
   }
 
-  update(dt, player) {
+  update(dt, player, alpha = 1, dentBudget) {
     const game = this.game;
     const on = this.enabled && game.settings.traffic && !game.race.running;
     const pp = player.physics.pos;
     if (!on) {
       for (const st of this.styles) for (const tier of st.tiers) for (const m of tier) m.count = 0;
-      for (const c of this.cars) c.alive = false;
+      for (const c of this.cars) {
+        this.disposeWreck(c);
+        c.alive = false;
+      }
       return;
     }
     this.nearMissCooldown -= dt;
@@ -169,12 +173,16 @@ export class TrafficSystem {
       }
       const d = Math.hypot(car.body.pos.x - pp.x, car.body.pos.z - pp.z);
       if (d > 760) {
+        this.disposeWreck(car);
         car.alive = false;
         continue;
       }
       if (car.mode === 'dyn') {
         car.timer += dt;
-        if (car.timer > 10 && d > 120) car.alive = false;
+        if (car.timer > 10 && d > 120) {
+          this.disposeWreck(car);
+          car.alive = false;
+        }
         continue;
       }
       // follow distance: car ahead in the same lane
@@ -215,11 +223,10 @@ export class TrafficSystem {
       this.place(car, dt);
       // collisions with the player
       if (d < 12) {
-        const pv = _pv.copy(player.physics.vel);
-        const imp = resolveVehiclePair(player.physics, car.body, true);
+        const imp = resolveVehiclePair(player.physics, car.body, true,
+          speed => speed > 5 ? this.wreck(car) : null);
         if (imp > 0) {
           player.physics.lastImpact = Math.max(player.physics.lastImpact, imp);
-          if (imp > 5) this.wreck(car, pv);
         }
       }
       // near misses: player passes close at speed
@@ -235,28 +242,98 @@ export class TrafficSystem {
         car.passed.set('side', key);
       } else car.passed.delete('side');
     }
-    this.writeInstances();
+    this.writeInstances(alpha, dentBudget);
   }
 
-  wreck(car, playerVel) {
+  wreck(car) {
     const phys = new VehiclePhysics(car.spec, this.world);
-    phys.pos.copy(car.body.pos).y += car.spec.cgH;
     phys.quat.copy(car.body.quat);
-    phys.vel.copy(car.body.vel).lerp(playerVel, 0.55);
-    phys.angVel.set((Math.random() - 0.5) * 2, (Math.random() - 0.5) * 3, (Math.random() - 0.5) * 2);
+    phys.pos.copy(phys.cgModel).applyQuaternion(phys.quat).add(car.body.pos);
+    phys.vel.copy(car.body.vel);
+    phys.angVel.copy(car.body.angVel);
+    phys.damageMode = this.game.settings?.damage ?? 'cosmetic';
+    phys.autoGear = false;
     phys.input.brake = 1;
     phys.gear = 0;
     car.phys = phys;
+    car.prevWreckPos = phys.pos.clone();
+    car.prevWreckQuat = phys.quat.clone();
     car.mode = 'dyn';
     car.timer = 0;
-    this.game.vehiclesDyn = this.game.vehiclesDyn || [];
     this.game.skills.add('WRECKED', 150);
+    return phys;
+  }
+
+  disposeWreck(car) {
+    if (car.wreckModel) {
+      const { root, parts, ownedMaterials, tiers } = car.wreckModel;
+      for (const tier of tiers) tier?.dents.dispose();
+      parts?.dispose();
+      root.removeFromParent();
+      for (const material of ownedMaterials.values()) material.dispose();
+      car.wreckModel = null;
+    }
+    car.phys?.dispose();
+    car.phys = null;
+  }
+
+  syncWreck(car, tier, alpha, dentBudget) {
+    if (!car.wreckModel) {
+      const root = new THREE.Group();
+      const offset = new THREE.Group();
+      offset.position.copy(car.phys.cgModel).negate();
+      root.add(offset);
+      car.wreckModel = { root, offset, tiers: [], ownedMaterials: new Map() };
+      this.group.add(root);
+    }
+    const visual = car.wreckModel;
+    if (!visual.tiers[tier]) {
+      const group = new THREE.Group();
+      const { ownedMaterials } = visual;
+      const deformable = [];
+      for (const source of this.styles[car.styleIdx].tiers[tier]) {
+        let material = source.material;
+        if (source.isPaint) {
+          if (!ownedMaterials.has(material)) {
+            const tinted = material.clone();
+            tinted.color.set(car.color);
+            tinted.onBeforeCompile = material.onBeforeCompile;
+            tinted.customProgramCacheKey = material.customProgramCacheKey;
+            ownedMaterials.set(material, tinted);
+          }
+          material = ownedMaterials.get(material);
+        }
+        const mesh = new THREE.Mesh(source.geometry, material);
+        mesh.castShadow = source.castShadow;
+        mesh.receiveShadow = source.receiveShadow;
+        group.add(mesh);
+        if (source.isPaint || material.name.includes(':lamps')) deformable.push(mesh);
+      }
+      visual.offset.add(group);
+      visual.tiers[tier] = { group, dents: new BodyDents(visual.root, deformable) };
+    }
+    visual.root.visible = true;
+    visual.root.position.lerpVectors(car.prevWreckPos, car.phys.pos, alpha);
+    visual.root.quaternion.slerpQuaternions(car.prevWreckQuat, car.phys.quat, alpha);
+    if (visual.tier !== tier) {
+      if (visual.tier !== undefined) visual.tiers[visual.tier].group.visible = false;
+      visual.tier = tier;
+      visual.tiers[tier].group.visible = true;
+    }
+    visual.tiers[tier].dents.sync(car.phys.dents, dentBudget);
+    if (!visual.parts && car.phys.crashParts.items.length) visual.parts = new CrashPartVisuals(car.color);
+    if (visual.parts) {
+      visual.parts.group.visible = true;
+      visual.parts.sync(this.group, car.phys.crashParts.items, alpha);
+    }
   }
 
   // physics step for wrecked traffic (called from the fixed-step loop)
   stepPhysics(dt, player) {
     for (const car of this.cars) {
       if (!car.alive || car.mode !== 'dyn') continue;
+      car.prevWreckPos.copy(car.phys.pos);
+      car.prevWreckQuat.copy(car.phys.quat);
       car.phys.step(dt);
       this.game.collision.resolveVehicle(car.phys);
       resolveVehiclePair(player.physics, car.phys, false);
@@ -265,7 +342,7 @@ export class TrafficSystem {
     }
   }
 
-  writeInstances() {
+  writeInstances(alpha = 1, dentBudget) {
     const cam = this.game.camera;
     this.frustum.setFromProjectionMatrix(_m.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
     const cp = cam.position;
@@ -274,20 +351,33 @@ export class TrafficSystem {
       if (!car.alive) continue;
       const st = this.styles[car.styleIdx];
       _p.copy(car.body.pos);
+      let rotation = car.body.quat;
       if (car.mode === 'dyn') {
         // physics origin is the CG; model origin is ground centre under the CG
-        _p.set(0, -car.spec.cgH, -(car.spec.style.WB * car.spec.wf - car.spec.style.WB / 2)).applyQuaternion(car.body.quat).add(car.phys.pos);
+        rotation = _q.slerpQuaternions(car.prevWreckQuat, car.phys.quat, alpha);
+        _p.copy(car.phys.cgModel).negate().applyQuaternion(rotation);
+        _p.addScaledVector(car.prevWreckPos, 1 - alpha).addScaledVector(car.phys.pos, alpha);
       }
       const d = Math.hypot(_p.x - cp.x, _p.z - cp.z);
+      const tier = d < NEAR_DIST ? 0 : d < MID_DIST ? 1 : 2;
       this.sphere.center.copy(_p);
       this.sphere.center.y += 0.7;
       this.sphere.radius = st.radius;
       // off-screen cars are skipped, except very close ones whose shadow may be in view
-      if (d > 30 && !this.frustum.intersectsSphere(this.sphere)) continue;
-      const tier = d < NEAR_DIST ? 0 : d < MID_DIST ? 1 : 2;
+      if (d > 30 && !this.frustum.intersectsSphere(this.sphere)) {
+        if (car.wreckModel) {
+          car.wreckModel.root.visible = false;
+          if (car.wreckModel.parts) car.wreckModel.parts.group.visible = false;
+        }
+        continue;
+      }
+      if (car.mode === 'dyn' && (car.wreckModel || car.phys.dents.length)) {
+        this.syncWreck(car, tier, alpha, dentBudget);
+        continue;
+      }
       if (st.used[tier] >= PER_STYLE) continue;
       const k = st.used[tier]++;
-      _m.compose(_p, car.body.quat, _s);
+      _m.compose(_p, rotation, _s);
       for (const m of st.tiers[tier]) {
         m.setMatrixAt(k, _m);
         if (m.isPaint) m.setColorAt(k, _c.set(car.color));

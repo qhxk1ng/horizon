@@ -38,7 +38,7 @@ function buildStandIn(style, paintMat) {
   const zF = style.WB / 2 + style.fo,
     zR = -style.WB / 2 - style.ro;
   const lowH = (style.H - style.sill) * 0.55;
-  const body = new THREE.Mesh(new THREE.BoxGeometry(style.W * 0.96, lowH, zF - zR), paintMat);
+  const body = new THREE.Mesh(new THREE.BoxGeometry(style.W * 0.96, lowH, zF - zR, 10, 5, 18), paintMat);
   body.position.set(0, style.sill + lowH / 2, (zF + zR) / 2);
   const cabin = new THREE.Mesh(new THREE.BoxGeometry(style.W * 0.78, style.H - style.sill - lowH, (zF - zR) * 0.42), dark);
   cabin.position.set(0, style.sill + lowH + (style.H - style.sill - lowH) / 2, -0.2);
@@ -74,7 +74,7 @@ function buildStandIn(style, paintMat) {
     if (o.isMesh) o.castShadow = o.receiveShadow = true;
   });
   return {
-    group, body, merged: [body], paintMat, wheels, lights, zF, zR,
+    group, body, merged: [body], damageMeshes: [body], paintMat, wheels, lights, zF, zR,
     dispose() {
       group.traverse((o) => o.isMesh && o.geometry.dispose());
       for (const m of [dark, headMat, tailMat, revMat]) m.dispose();

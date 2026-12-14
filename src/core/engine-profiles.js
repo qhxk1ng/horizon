@@ -13,7 +13,7 @@
 //   cabin*     how much boom / intake reaches the driver in the cockpit mix; cabinLp is the
 //              low-pass of the exhaust heard inside (a closed cabin ~600 Hz, open cockpit more)
 //   shiftCrack strong pulses fired by a dual-clutch upshift's ignition cut (0 = manual box)
-//   blip       rev rise of the throttle blip on a paddle downshift (fraction of rpm; 0 = none)
+//   revMatch   throttle opening at the peak of a rev match to the selected gear
 //   orders     optional engine-order partials: [order, weight] list, exhaust / intake formants
 //              [Hz, Q, gain], level, base (off-throttle share), rise (rpm exponent), spectral
 //              tilt (and how much load lifts the upper orders), random level wander (am)
@@ -45,7 +45,7 @@ export const ENGINE_PROFILES = {
     sc: null,
     crackle: 0.22, crackleLevel: 0.7, crackleF: 2100,
     boom: 85, cabinBoom: 0.45, cabinIntake: 1.5,
-    shiftCrack: 3, blip: 0.22,
+    shiftCrack: 3, revMatch: 0.76,
     level: 1.0,
   },
   // Shelby GT500: 5.2 L supercharged cross-plane V8 (firing order 1-5-4-8-6-3-7-2, Ford
@@ -70,7 +70,7 @@ export const ENGINE_PROFILES = {
     sc: { ratio: 2.4, lobes: 4, level: 0.07 },
     crackle: 0.3, crackleLevel: 1.0, crackleF: 1400,
     boom: 62, cabinBoom: 0.6, cabinIntake: 1.3,
-    shiftCrack: 3, blip: 0.18,
+    shiftCrack: 3, revMatch: 0.65,
     level: 1.35,
   },
   // Porsche 911 GT3: 4.0 L flat-six (firing order 1-6-2-4-3-5, banks 1-3 / 4-6), each bank
@@ -97,7 +97,7 @@ export const ENGINE_PROFILES = {
     sc: null,
     crackle: 0.12, crackleLevel: 0.55, crackleF: 2400,
     boom: 90, cabinBoom: 0.4, cabinIntake: 1.6,
-    shiftCrack: 2, blip: 0.2,
+    shiftCrack: 2, revMatch: 0.72,
     level: 1.09,
   },
   // 1967 Mustang: 289 cross-plane V8 (firing order 1-5-4-2-6-3-7-8) on cast-iron log
@@ -115,7 +115,7 @@ export const ENGINE_PROFILES = {
     sc: null,
     crackle: 0.18, crackleLevel: 0.9, crackleF: 1100,
     boom: 55, cabinBoom: 0.7, cabinIntake: 1.4,
-    shiftCrack: 0,
+    shiftCrack: 0, revMatch: 0.46,
     level: 1.2,
   },
   // Modern single-turbo V6: six firing pulses over 720 degrees, with a stronger
@@ -141,7 +141,7 @@ export const ENGINE_PROFILES = {
     sc: null,
     crackle: .14, crackleLevel: .7, crackleF: 2100,
     boom: 140, cabinBoom: .3, cabinIntake: 1.5, cabinLp: 2600,
-    shiftCrack: 1.6, blip: .18, level: 1.0,
+    shiftCrack: 1.6, revMatch: .75, level: 1.0,
   },
   // McLaren MP4/5 (1989): Honda RA109E 3.5 L 72-degree V10, ~690 hp at 13,000 rpm. Even
   // firing every 72 degrees (the 5th order is the firing frequency, ~1.1 kHz at the limiter),
@@ -167,7 +167,7 @@ export const ENGINE_PROFILES = {
     sc: null,
     crackle: 0.25, crackleLevel: 0.8, crackleF: 2800,
     boom: 120, cabinBoom: 0.25, cabinIntake: 1.6, cabinLp: 2600,
-    shiftCrack: 2, blip: 0.18,
+    shiftCrack: 2, revMatch: 0.74,
     level: 1.1,
   },
 };

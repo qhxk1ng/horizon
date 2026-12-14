@@ -112,23 +112,24 @@ export function deriveCarSpec(raw, style = STYLES[raw.style]) {
     const w = ((x * raw.redline) / 60) * Math.PI * 2;
     best = Math.max(best, torqueCurve(x, raw.tqPeak, raw.tqFall) * w);
   }
-  car.peakTorque = raw.electric ? (raw.powerKW * 1000) / ((raw.redline * 0.3 * Math.PI * 2) / 60) : (raw.powerKW * 1000) / best;
+  car.peakTorque = raw.peakTorque ?? (raw.electric ? (raw.powerKW * 1000) / ((raw.redline * 0.3 * Math.PI * 2) / 60) : (raw.powerKW * 1000) / best);
   const topV = raw.topKmh / 3.6;
   const r = style.wheelRr ?? style.wheelR;
   // gearbox: geometric ratios, final drive to hit top speed at ~97% redline in top gear
   const n = raw.gears;
   const first = raw.electric ? 1 : raw.firstGear ?? 3.4;
   const last = raw.electric ? 1 : 0.72;
-  const ratios = [];
-  for (let i = 0; i < n; i++) ratios.push(n === 1 ? 1 : first * Math.pow(last / first, i / (n - 1)));
+  const ratios = raw.ratios?.slice() ?? Array.from({ length: n }, (_, i) =>
+    n === 1 ? 1 : first * Math.pow(last / first, i / (n - 1)));
   car.ratios = ratios;
+  car.gears = ratios.length;
   const wRed = (raw.redline * 0.97 * Math.PI * 2) / 60;
-  car.finalDrive = (wRed * r) / (topV * ratios[n - 1]);
+  car.finalDrive = raw.finalDrive ?? (wRed * r) / (topV * ratios.at(-1));
   // drag so that power-limited top speed matches
   const eff = 0.86;
-  car.CdA = (2 * raw.powerKW * 1000 * eff * 0.92) / (1.225 * topV * topV * topV);
+  car.CdA = raw.CdA ?? (2 * raw.powerKW * 1000 * eff * 0.92) / (1.225 * topV * topV * topV);
   car.ClA = raw.ClA;
-  car.brake = 1.25 + (raw.grip - 1) * 0.8;
+  car.brake = raw.brake ?? 1.25 + (raw.grip - 1) * 0.8;
   // stat bars; acceleration and launch are filled in from the measured 0-100 time
   const speedScore = Math.min(10, (raw.topKmh - 150) / 26);
   const handlingScore = Math.min(10, (raw.grip - 0.8) * 16 + raw.ClA * 1.6 + (1500 - raw.mass) / 600);

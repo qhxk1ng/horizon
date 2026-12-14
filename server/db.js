@@ -7,7 +7,7 @@ import pg from 'pg';
 const CHAT_CHANNEL = 'horizon_chat';
 const MAX_CHAT_HISTORY = 50;
 const SESSION_DAYS = 30;
-const RESERVED_USERNAMES = new Set(['admin', 'horizon admin']);
+const RESERVED_USERNAMES = new Set(['admin', 'horizon admin', 'grok', 'kelvin', 'rudolf', 'claude', 'marky']);
 
 export function isReservedUsername(name) {
   const clean = sanitizeDriverName(name, '');

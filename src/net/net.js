@@ -182,6 +182,13 @@ export class NetClient {
     return n;
   }
 
+  // real human players (excludes always-online server bots and race AI)
+  realHumanCount() {
+    let n = 0;
+    for (const p of this.players.values()) if (!p.npc && !p.bot) n++;
+    return n;
+  }
+
   connect() {
     if (this.ws || location.protocol === 'file:') return;
     clearTimeout(this.retryTimer);
@@ -515,6 +522,7 @@ export class NetClient {
       car: info.car,
       paint: info.paint,
       npc: !!info.npc, // a race's AI opponent, driven by another player's game
+      bot: !!info.bot, // always-online roaming driver hosted by the world server
       motion,
       // the pose drawn (models, stand-ins, tags, effects and collisions all read these)
       pos: motion.pos,

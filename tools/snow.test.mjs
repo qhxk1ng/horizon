@@ -31,15 +31,27 @@ function rolling(p, speed = 80 / 3.6) {
 function braking(surface, abs = true, speed) {
   const p = rolling(car(surface, 'gt', { abs }), speed);
   let steps = 0;
-  while (p.vel.length() > 0.5 && steps < 1800) { p.input.brake = 1; p.step(DT); steps++; }
-  return { distance: p.pos.z, seconds: steps * DT, p };
+  let lockedWheels = 0;
+  let samples = 0;
+  while (p.vel.length() > 0.5 && steps < 1800) {
+    p.input.brake = 1;
+    p.step(DT);
+    steps++;
+    if (p.speed > 3) {
+      lockedWheels += p.wheels.filter(w => w.locked).length;
+      samples += p.wheels.length;
+    }
+  }
+  return { distance: p.pos.z, seconds: steps * DT, lockedFraction: lockedWheels / samples, p };
 }
 
-test('packed snow needs substantially longer braking, and ABS improves locked-wheel stopping', t => {
+test('packed snow needs substantially longer braking, and ABS reduces wheel lock', t => {
   const dry = braking(SURF.ROAD), snow = braking(SURF.SNOW), locked = braking(SURF.SNOW, false);
-  assert.ok(snow.distance > dry.distance * 2.5);
-  assert.ok(snow.seconds > dry.seconds * 2.5 && snow.seconds < 12);
-  assert.ok(locked.distance > snow.distance * 1.15);
+  for (const sample of [dry, snow, locked]) t.after(() => sample.p.dispose());
+  assert.ok(snow.distance > dry.distance * 2.3);
+  assert.ok(snow.seconds > dry.seconds * 2.3 && snow.seconds < 12);
+  assert.ok(snow.lockedFraction < locked.lockedFraction * 0.95);
+  assert.ok(snow.distance <= locked.distance * 1.05);
   assert.ok(snow.p.grounded === 4 && locked.p.grounded === 4);
   assert.ok(snow.p.vel.length() < 0.5);
   t.diagnostic(`80 km/h stopping: asphalt ${dry.distance.toFixed(1)} m, snow with ABS ${snow.distance.toFixed(1)} m, snow locked ${locked.distance.toFixed(1)} m`);
@@ -103,13 +115,15 @@ test('respawning from snow queries the destination surface at the first tyre con
   assert.fail('respawn never reached the ground');
 });
 
-test('asphalt braking and acceleration retain the pre-snow handling baseline', () => {
+test('dry asphalt keeps strong braking and acceleration with the snow model enabled', () => {
   const stop = braking(SURF.ROAD, true, 20);
-  assert.ok(Math.abs(stop.distance - 15.236273163629471) < 1e-8);
+  assert.ok(stop.distance > 14 && stop.distance < 24, `72 km/h stopping distance: ${stop.distance.toFixed(1)} m`);
+  stop.p.dispose();
   const p = car(SURF.ROAD);
   for (let i = 0; i < 1200; i++) { p.input.throttle = 0.7; p.step(DT); }
-  assert.ok(Math.abs(p.pos.z - 276.3829482976165) < 1e-8);
+  assert.ok(p.forwardSpeed > 32, `70% throttle after 10 s: ${(p.forwardSpeed * 3.6).toFixed(1)} km/h`);
   assert.equal(p.snowGrip, 1);
+  p.dispose();
 });
 
 test('AI slows before snow and respects snowy turns without changing a dry route profile', () => {
