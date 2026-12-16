@@ -31,11 +31,35 @@ function makeVehicleFixture(speed = 18, slip = 0, spinning = 0) {
   return v;
 }
 
-function makeEffectsFixture() {
+function makeEffectsFixture(detailTex) {
   const scene = new THREE.Scene();
-  const world = { hf: { height: () => 0 }, height: () => 0, data: {} };
+  const world = { hf: { height: () => 0 }, height: () => 0, data: {}, detailTex };
   return { scene, world, effects: new Effects(scene, world) };
 }
+
+test('dirt and mud wheels leave bounded granular ruts that stop at gaps', () => {
+  const detailTex = new THREE.Texture();
+  const { effects } = makeEffectsFixture(detailTex);
+  const car = makeVehicleFixture();
+  const tracks = effects.soilTracks;
+  const [dirt, mud, air, road] = car.physics.wheels;
+  dirt.surface = SURF.DIRTROAD;
+  mud.surface = SURF.MUD;
+  air.surface = SURF.GRAVEL;
+  air.contact = false;
+  effects.vehicle(car, 1 / 60);
+  for (const wheel of car.physics.wheels) wheel.point.z += 0.6;
+  effects.vehicle(car, 1 / 60);
+  assert.equal(tracks.count, 4);
+  assert.equal(tracks.material.uniforms.soilDetail.value, detailTex);
+  assert.ok(tracks.position.getY(0) >= 0.05);
+  assert.ok(tracks.position.updateRanges.length > 0);
+  dirt.contact = false;
+  mud.point.z += 25;
+  road.point.z += 0.6;
+  effects.vehicle(car, 1 / 60);
+  assert.equal(tracks.count, 4);
+});
 
 test('impact particles respect quality, upload only live particles, and idle after the sparks fade', () => {
   const { effects } = makeEffectsFixture();

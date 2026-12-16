@@ -7,6 +7,8 @@ import { CAR_BY_ID } from '../src/vehicle/carspecs.js';
 import { CollisionWorld, resolveVehiclePair } from '../src/world/colliders.js';
 import { SURF } from '../src/world/worldgen.js';
 import { TrafficSystem } from '../src/game/traffic.js';
+import { Props } from '../src/world/props.js';
+import { SceneryDebris } from '../src/world/scenery-debris.js';
 
 const DT = 1 / 120;
 const forwardNormal = new THREE.Vector3(0, 0, -1);
@@ -23,6 +25,47 @@ function spawn(t, world = flat) {
   step(car, 120);
   return car;
 }
+
+test('fence rails stop slow nudges, then break into independent pieces on a hard hit', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const collision = new CollisionWorld();
+  const group = new THREE.Group();
+  const props = Object.assign(Object.create(Props.prototype), {
+    group, game: { collision }, chunks: [], smashables: [], archMaterials: { wood: new THREE.MeshStandardMaterial() },
+    debris: new SceneryDebris(group, flat.height),
+  });
+  props.buildFences([0, 0, 0, 0]);
+  let hitCount = 0;
+  collision.onSmash = (obj, phys, speed) => { hitCount++; obj.onSmash(obj, phys, speed); };
+  const car = spawn(t);
+  const fence = collision.smash[0];
+  car.quat.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2);
+  car.pos.x = -2.48;
+  car.pos.z = -2.3;
+  car.vel.set(1, 0, 0);
+  collision.resolveVehicle(car);
+  assert.equal(hitCount, 0);
+  assert.ok(fence.alive);
+  assert.ok(car.vel.x < 1);
+
+  car.pos.x = -2.48;
+  car.vel.set(12, 0, 0);
+  collision.resolveVehicle(car);
+  assert.equal(hitCount, 1);
+  assert.equal(fence.alive, false);
+  assert.equal(props.debris.items.length, 3);
+  const [post, lowerRail, upperRail] = props.debris.items;
+  assert.notEqual(lowerRail.mesh.geometry, upperRail.mesh.geometry);
+  const origin = post.pos.clone();
+  for (let i = 0; i < 240; i++) props.debris.update(1 / 60);
+  assert.ok(post.pos.distanceTo(origin) > 0.5);
+  assert.ok(props.debris.items.every(piece => piece.pos.y >= 0 && piece.resting));
+  assert.ok([lowerRail, upperRail].every(piece => piece.pos.y < 0.12 && !piece.settling));
+  collision.resolveVehicle(car);
+  assert.equal(hitCount, 1);
+  t.mock.timers.tick(90000);
+  assert.ok(fence.alive);
+});
 
 test('dents are local, leave shared geometry intact, and restore all model LODs on repair', () => {
   const geometry = new THREE.BoxGeometry(2, 1, 4, 10, 6, 16);

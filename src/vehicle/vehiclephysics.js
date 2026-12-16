@@ -31,6 +31,21 @@ export const ASSISTS_FULL = { steering: 'full', stability: true, abs: true, tc: 
 export const ASSISTS_OFF = { steering: 'off', stability: false, abs: false, tc: false };
 
 class HorizonPhysicsVehicle extends PhysicsVehicle {
+  prepareStep(dt, input) {
+    const prepared = super.prepareStep(dt, input);
+    if (input.rackResponse > 0) {
+      const remaining = input.turn - this.steeringInput;
+      const centering = remaining * this.steeringInput < 0;
+      // Add rate only to the SDK's remaining travel, retaining its lock limit
+      // and progressive input curve. Small corrections reach the tyres faster.
+      const extraRate = centering ? 3.5 : 2.1 * (1 - clamp(Math.abs(this.steeringInput), 0, 1));
+      const travel = input.rackResponse * extraRate * dt;
+      this.steeringInput += clamp(remaining, -travel, travel);
+      this.steer = this.steeringAngle(Math.sign(this.steeringInput) * Math.abs(this.steeringInput) ** 1.2);
+    }
+    return prepared;
+  }
+
   reset(spawn) {
     // The SDK's resetState is the non-stepping reset used by its managed world.
     // Horizon settles the car through its fixed clock after streaming the ground.
@@ -510,25 +525,51 @@ export class VehiclePhysics {
     throttle *= 1 - this.aid.esc * 0.75;
     const tuning = this.native.tuning;
     tuning.tractionControl = this.assists.tc;
-    const reserve = correcting && assist !== 'off' ? Math.max(0, Math.abs(slip) - 0.025) : 0;
     const grip = tuning.grip * this.native.dynamics.road.peak;
     const highwayGrip = correcting ? clamp((grip - 0.70) / 0.36, 0, 1) * clamp((speed - 20) / 23, 0, 1) : 0;
+    const powerCornering = clamp((input.throttle - 0.48) / 0.52, 0, 1) * clamp((Math.abs(steer) - 0.57) / 0.43, 0, 1);
+    const developingSlide = clamp((Math.abs(slip) - 0.014) / 0.022, 0, 1);
+    // Leave a grip margin under full power once the tyres are already loaded.
+    const roadResponse = highwayGrip * (1 - this.offroadFactor) ** 2 * (1 - 0.55 * GROUND.wet)
+      * clamp((speed - (this.spec.formula ? 55 : 32)) / 17, 0, 1) * (1 - powerCornering * developingSlide);
+    const transientResponse = assist !== 'off' && !this.spec.formula && this.grounded >= 3 &&
+      this.native.upY > 0.8 && this.crashTime === 0 ? roadResponse : 0;
+    // Body slip builds naturally while the car takes a set into a fast turn.
+    // Leave room for that rotation before intervening against a real slide.
+    const allowedSlip = highwayGrip * (assist === 'full' ? 0.016 : 0.023) + roadResponse * 0.024;
+    const excessSlip = Math.max(0, Math.abs(slip) - allowedSlip);
+    const reserve = correcting && assist !== 'off' ? Math.max(0, Math.abs(slip) - Math.max(0.025, allowedSlip)) : 0;
     tuning.steeringSpeedReduction = handbrake ? 0.40 : 1 / (1 + reserve * 15);
-    tuning.highSpeedSteering = assist === 'off' ? (handbrake ? 1.4 : 1.55) : 1 + highwayGrip * 0.32 + Math.min(3, reserve * 12);
+    tuning.highSpeedSteering = assist === 'off' ? (handbrake ? 1.4 : 1.55)
+      : 1 + highwayGrip * 0.32 + roadResponse * 0.48 + Math.min(3, reserve * 12);
     tuning.rearSlideGripPct = handbrake ? 62 : 85;
     if (correcting && assist !== 'off') {
       const lock = this.native.steeringLimit();
       const lateral = Math.min(this.lateralAcceleration, grip * G * 1.25);
-      const margin = (this.spec.formula ? 0.64 : 0.70) + highwayGrip * 0.15;
+      const margin = (this.spec.formula ? 0.64 : 0.70) + highwayGrip * 0.15 + roadResponse * 0.17;
       const snowAllowance = tuning.roadCondition === 'snow'
         ? clamp((speed - 30) / 20, 0, 1) * clamp((this.spec.wf - 0.4) / 0.14, 0, 1) * 0.012 : 0;
       const limit = Math.min(lock, Math.atan2(this.spec.style.WB * lateral * margin, speed * speed) + 0.01 + snowAllowance);
-      // A small heading/course difference is normal while tyres build cornering
-      // force. Let it settle before countersteer starts taking lock back out.
-      const allowedSlip = highwayGrip * (assist === 'full' ? 0.016 : 0.023);
-      const excessSlip = Math.sign(slip) * Math.max(0, Math.abs(slip) - allowedSlip);
-      const correction = clamp(excessSlip * (assist === 'full' ? 0.88 : 0.77), -0.24, 0.24);
-      const target = clamp((steer * limit - correction) / Math.max(0.001, lock), -1, 1);
+      // Recover usable travel on a gamepad without increasing full lock.
+      steer *= 1 + 0.50 * roadResponse * Math.max(0, 1 - Math.abs(steer));
+      const requested = steer * limit;
+      let correction = Math.min(0.24, excessSlip * (assist === 'full' ? 0.88 : 0.77));
+      if (roadResponse > 0 && requested * slip > 0) {
+        // Preserve steering into the bend when slip is small. Release this
+        // cap progressively when the car starts to slide sideways.
+        const tracking = roadResponse * (1 - clamp((Math.abs(slip) - 0.060) / 0.075, 0, 1));
+        correction -= tracking * Math.max(0, correction - Math.abs(requested) * 0.55);
+      }
+      // Briefly oppose residual yaw when the driver centres the wheel or
+      // changes direction. Apply it at the rack so the tyres still have to
+      // generate the forces, and leave sustained cornering to the driver.
+      const turnRate = -this.angVel.y;
+      const returning = 1 - clamp(Math.abs(input.steer) / 0.40, 0, 1);
+      const reversing = input.steer * turnRate < 0 ? 0.48 : 0;
+      const settling = transientResponse * (1 - clamp((Math.abs(slip) - 0.070) / 0.06, 0, 1))
+        * Math.max(returning, reversing);
+      const yawCorrection = clamp(turnRate * 0.13, -limit * 1.15, limit * 1.15) * settling;
+      const target = clamp((requested - Math.sign(slip) * correction - yawCorrection) / Math.max(0.001, lock), -1, 1);
       steer = Math.sign(target) * Math.abs(target) ** (1 / 1.2);
     }
 
@@ -565,6 +606,7 @@ export class VehiclePhysics {
     const recovery = 1 - 0.9 * clamp(this.crashTime / 0.55, 0, 1);
     this.throttleOut *= recovery;
     out.turn = parking && this.speed < 0.08 ? 0 : clamp(-steer, -1, 1) * recovery;
+    out.rackResponse = transientResponse * (1 - clamp((Math.abs(slip) - 0.050) / 0.065, 0, 1));
     out.gear = this.gear;
     out.driveScale = this.throttleOut * this.damagePower * this.powerMul * (this.spec.turbo ? 0.62 + 0.38 * this.boost : 1);
     return out;

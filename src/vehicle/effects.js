@@ -5,8 +5,9 @@ import { makeSmokeTexture, makeSmokeDetailTexture } from '../world/textures.js';
 import { fogUniforms } from '../world/sky.js';
 import { SURFACE_INFO } from '../world/surfaces.js';
 import { clamp, lerp } from '../core/math.js';
-import { SandEffects } from './sand-effects.js';
+import { SandEffects, SandTracks } from './sand-effects.js';
 import { SnowEffects } from './snow-effects.js';
+import { SURF } from '../world/worldgen.js';
 
 const TYRE_SMOKE_CORE = [0.94, 0.94, 0.93];
 const TYRE_SMOKE_WAKE = [0.9, 0.92, 0.94];
@@ -522,9 +523,11 @@ export class Effects {
     this.skids = new SkidMarks();
     this.sand = new SandEffects(world, this.smoke);
     this.snow = new SnowEffects(world, this.smoke);
+    this.soilTracks = world?.detailTex ? new SandTracks(world, world.detailTex) : null;
     scene.add(this.smoke.mesh, this.spray.mesh, this.sparks.mesh, this.skids.mesh);
     scene.add(this.sand.group);
     scene.add(this.snow.group);
+    if (this.soilTracks) scene.add(this.soilTracks.mesh);
     this.light = 1;
     this.qualityRate = 1;
     this.prevWheelPos = new Map();
@@ -620,6 +623,16 @@ export class Effects {
     for (let i = 0; i < 4; i++) {
       const w = p.wheels[i];
       const key = v.root.id * 4 + i;
+      const looseSoil = w.contact && (w.surface === SURF.DIRT || w.surface === SURF.DIRTROAD ||
+        w.surface === SURF.MUD || w.surface === SURF.GRAVEL);
+      if (looseSoil && speed > 0.6 && this.soilTracks) {
+        const point = w.point;
+        const steer = w.steer || 0;
+        const c = Math.cos(steer), s = Math.sin(steer);
+        const width = i < 2 ? st.wheelW : (st.wheelWr ?? st.wheelW);
+        const strength = (w.surface === SURF.MUD ? 0.9 : 0.63) + (w.slip || 0) * 0.25;
+        this.soilTracks.add(key, point.x, point.z, L.x * c + F.x * s, L.z * c + F.z * s, width, strength);
+      } else this.soilTracks?.lift(key);
       if (!w.contact) {
         this.skids.lift(key);
         this.sand.lift(key);
@@ -650,8 +663,8 @@ export class Effects {
       const paved = !surf.offroad || surf.name === 'verge';
       const wet = paved ? this.wet : 0;
 
-      // skid marks on asphalt when sliding (faint on a wet road); ruts on dirt always
-      const skidA = paved ? Math.max(0, slip - 0.35) * 0.9 * (1 - 0.65 * wet) : Math.min(0.35, speed / 60) * 0.5;
+      const skidA = paved ? Math.max(0, slip - 0.35) * 0.9 * (1 - 0.65 * wet)
+        : looseSoil && this.soilTracks ? 0 : Math.min(0.35, speed / 60) * 0.5;
       if (skidA > 0.04 && speed > 1) {
         this.skids.add(key, w.point.x, w.point.y + 0.03, w.point.z, L.x, L.z, st.wheelW * 0.95, Math.min(0.6, skidA) * (paved ? 1 : 0.5));
       } else this.skids.lift(key);
@@ -856,6 +869,7 @@ export class Effects {
     this.sparks.update(dt, 3);
     this.sand.update(dt, lightLevel);
     this.snow.update(dt, lightLevel);
+    this.soilTracks?.update(dt, lightLevel);
   }
 }
 

@@ -321,7 +321,9 @@ export class CollisionWorld {
     obj.alive = true;
     obj.seen = 0;
     this.smash.push(obj);
-    this.insert(this.smashGrid, idx, obj.x - obj.r, obj.z - obj.r, obj.x + obj.r, obj.z + obj.r);
+    const footprint = obj.shape ?? obj;
+    const radius = obj.shape ? Math.hypot(footprint.hx, footprint.hz) : obj.r;
+    this.insert(this.smashGrid, idx, footprint.x - radius, footprint.z - radius, footprint.x + radius, footprint.z + radius);
     return idx;
   }
 
@@ -384,11 +386,21 @@ export class CollisionWorld {
       const o = this.smash[i];
       if (!o.alive) continue;
       if (Math.abs(o.y - sh.c.y) > 4) continue;
-      if (carVsCylinder(sh, o.x, o.z, o.r, o.y - 1, o.y + 3, _hit)) {
+      const hit = o.shape ? carVsPrism(sh, o.shape, _hit) : carVsCylinder(sh, o.x, o.z, o.r, o.y - 1, o.y + 3, _hit);
+      if (hit) {
+        if (o.breakSpeed) {
+          _r.subVectors(hit.p, phys.pos);
+          const approach = -_v.crossVectors(phys.angVel, _r).add(phys.vel).dot(hit.n);
+          if (approach < o.breakSpeed) {
+            respond(phys, hit, 0, 0.12);
+            sh.update(phys);
+            continue;
+          }
+        }
         o.alive = false;
         const sp = phys.vel.length();
         phys.vel.multiplyScalar(o.mass ? clamp(1 - o.mass / (phys.mass * 4), 0.85, 0.995) : 0.985);
-        if (this.onSmash) this.onSmash(o, phys, sp);
+        if (this.onSmash) this.onSmash(o, phys, sp, hit.p);
       }
     }
     return impact;

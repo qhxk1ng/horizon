@@ -39,22 +39,26 @@ function addJunctionSurface(material, kind) {
       varying vec2 vJunctionUv;
       varying vec2 vJunctionWorld;\n` + shader.fragmentShader;
     shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-      vec3 junctionColor = texture2D(junctionAsphalt, vJunctionWorld / 14.0).rgb;
-      ${assets?.asphalt ? `float jGrainA = dot(texture2D(junctionGrain, vJunctionWorld / ${assets.asphalt.tileSize.toFixed(2)}).rgb, vec3(.2126, .7152, .0722));
-        vec2 jRotUv = vec2(-vJunctionWorld.y, vJunctionWorld.x) / ${(assets.asphalt.tileSize * 2.13).toFixed(2)} + vec2(0.37, 0.71);
-        float jGrainB = dot(texture2D(junctionGrain, jRotUv).rgb, vec3(.2126, .7152, .0722));
-        float jGrain = mix(jGrainA, jGrainB, 0.36);
-        junctionColor *= clamp(jGrain * 5.5 + .55, .62, 1.48);` : ''}
-      ${assets?.asphaltMacro ? `float jMacro = dot(texture2D(junctionMacro, vJunctionWorld / ${assets.asphaltMacro.tileSize.toFixed(2)}).rgb, vec3(.2126, .7152, .0722));
-        junctionColor *= clamp(mix(1.0, jMacro / .16, .58), .7, 1.32);` : ''}
-      float junctionMix = vJunctionBlend;
-      ${['road', 'street', 'highway', 'runway', 'track', 'snow'].includes(kind) ? `float edgeLine = (1.0 - smoothstep(.07, .085, min(vJunctionUv.x, 1.0 - vJunctionUv.x))) * smoothstep(.25, .65, max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)));
-        junctionMix *= 1.0 - edgeLine;` : ''}
-      diffuseColor.rgb = mix(diffuseColor.rgb, junctionColor, junctionMix);
-      roughnessFactor = mix(roughnessFactor, .92, vJunctionBlend);
+      // Straight road sections have no junction coverage. Keep UV derivatives
+      // valid across the transition without sampling the junction there.
+      vec2 jdx = dFdx(vJunctionWorld), jdy = dFdy(vJunctionWorld);
+      if (vJunctionBlend > 0.0) {
+        vec3 junctionColor = textureGrad(junctionAsphalt, vJunctionWorld / 14.0, jdx / 14.0, jdy / 14.0).rgb;
+        ${assets?.asphalt ? `float jTile = ${assets.asphalt.tileSize.toFixed(2)};
+          float jGrain = dot(textureGrad(junctionGrain, vJunctionWorld / jTile, jdx / jTile, jdy / jTile).rgb, vec3(.2126, .7152, .0722));
+          junctionColor *= clamp(jGrain * 5.5 + .55, .62, 1.48);` : ''}
+        ${assets?.asphaltMacro ? `float jMacroTile = ${assets.asphaltMacro.tileSize.toFixed(2)};
+          float jMacro = dot(textureGrad(junctionMacro, vJunctionWorld / jMacroTile, jdx / jMacroTile, jdy / jMacroTile).rgb, vec3(.2126, .7152, .0722));
+          junctionColor *= clamp(mix(1.0, jMacro / .16, .58), .7, 1.32);` : ''}
+        float junctionMix = vJunctionBlend;
+        ${['road', 'street', 'highway', 'runway', 'track', 'snow'].includes(kind) ? `float edgeLine = (1.0 - smoothstep(.07, .085, min(vJunctionUv.x, 1.0 - vJunctionUv.x))) * smoothstep(.25, .65, max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)));
+          junctionMix *= 1.0 - edgeLine;` : ''}
+        diffuseColor.rgb = mix(diffuseColor.rgb, junctionColor, junctionMix);
+        roughnessFactor = mix(roughnessFactor, .92, vJunctionBlend);
+      }
     `);
   };
-  material.customProgramCacheKey = () => `${key}-junction-v2`;
+  material.customProgramCacheKey = () => `${key}-junction-v3`;
   return material;
 }
 
@@ -166,7 +170,16 @@ function makeGravelRoadMaterial(gravel, desert = false) {
         #include <map_fragment>
         vec4 roadM = texture2D(roadMask, vRoadUv);
         float gravelMacro = 0.92 + 0.16 * sin(vGravelWorld.x * 0.09 + sin(vGravelWorld.y * 0.07) * 1.4) * cos(vGravelWorld.y * 0.08 - vGravelWorld.x * 0.04);
-        diffuseColor.rgb *= roadM.r * 2.0 * gravelMacro;
+        vec2 gritUv = vGravelWorld / 0.72;
+        vec2 gritDx = dFdx(gritUv), gritDy = dFdy(gritUv);
+        float grit = 1.0;
+        float gritDist = length(cameraPosition.xz - vGravelWorld);
+        if (gritDist < 78.0) {
+          vec3 chips = textureGrad(map, gritUv, gritDx, gritDy).rgb;
+          grit += (clamp(dot(chips, vec3(.333)) * 2.8, .65, 1.32) - 1.0)
+            * (1.0 - smoothstep(14.0, 78.0, gritDist));
+        }
+        diffuseColor.rgb *= roadM.r * 2.0 * gravelMacro * grit;
         vec3 verge = vec3(0.07, 0.1, 0.035) * (0.7 + 3.0 * dot(diffuseColor.rgb, vec3(0.333)));
         diffuseColor.rgb = mix(diffuseColor.rgb, ${desert ? 'vec3(.32, .24, .14)' : 'verge'}, roadM.g * ${desert ? '.45' : '.85'});
       `)
@@ -175,7 +188,7 @@ function makeGravelRoadMaterial(gravel, desert = false) {
         roughnessFactor = mix(roughnessFactor, 0.92, roadM.g);
       `);
   };
-  material.customProgramCacheKey = () => `road-gravel-4-${desert}`;
+  material.customProgramCacheKey = () => `road-gravel-5-${desert}`;
   return material;
 }
 

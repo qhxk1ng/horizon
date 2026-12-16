@@ -266,6 +266,15 @@ vec3 groundNormal( vec3 mapN, vec3 baseN, float strength ) {
   vec3 t = normalize( vec3( max( baseN.y, 0.001 ), -baseN.x, 0.0 ) );
   vec3 b = normalize( cross( baseN, t ) );
   return normalize( t * n.x + b * n.y + baseN * n.z );
+}
+
+// World-aligned grit fades out as the texture footprint gets small.
+vec3 surfaceGrit( vec2 world, float distance ) {
+  vec2 uv = world * 0.38;
+  vec2 dx = dFdx( uv ), dy = dFdy( uv );
+  if ( distance > 108.0 ) return vec3( 0.0 );
+  return (textureGrad( tDetail, uv, dx, dy ).gba - vec3( 0.5 ))
+    * (1.0 - smoothstep( 24.0, 108.0, distance ));
 }`)
       .replace('vec4 diffuseColor = vec4( diffuse, opacity );', `
 vec3 tN0 = normalize( vTNrm );
@@ -404,11 +413,15 @@ if ( tFar < 0.99 ) {
 tAlbedo *= mix( 1.0, tSandRelief.z, wSand );
 tAlbedo *= mix( 1.0, tSnowRelief.z, wSnow );
 tAlbedo *= mix( 1.0, 0.63, tWet );
+vec3 tGrit = surfaceGrit( vTPos.xz, tDist );
+float gritStrength = (0.72 - 0.36 * wGrass) * (1.0 - 0.62 * max( wSnow, wSand ));
+tAlbedo *= 1.0 + tGrit.y * gritStrength;
 vec4 diffuseColor = vec4( tAlbedo, opacity );`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
 roughnessFactor = mix( clamp( tRough, 0.55, 0.99 ), 0.93, tFar );
 roughnessFactor = mix( roughnessFactor, 0.96, wSand );
-roughnessFactor = mix( roughnessFactor, mix( 0.45, 0.4, mR.a ), tWet );`)
+roughnessFactor = mix( roughnessFactor, mix( 0.45, 0.4, mR.a ), tWet );
+roughnessFactor = clamp( roughnessFactor + tGrit.x * gritStrength * 0.19, 0.2, 1.0 );`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
 if ( tFine > 0.001 && tFar < 0.99 ) {
   vec3 planar = groundNormal( normalize( tNsum ) * 0.5 + 0.5, tN0, 0.68 );
@@ -417,10 +430,11 @@ if ( tFine > 0.001 && tFar < 0.99 ) {
   mapped = normalize( mix( tN0, mapped, tFine ) );
   mapped = normalize( mapped + vec3( -tSandRelief.x, 0.0, -tSandRelief.y ) * wSand );
   mapped = normalize( mapped + vec3( -tSnowRelief.x, 0.0, -tSnowRelief.y ) * wSnow );
+  mapped = normalize( mapped + vec3( tGrit.z, 0.0, tGrit.x ) * gritStrength * 0.28 );
   normal = normalize( mat3( viewMatrix ) * mapped );
 }`);
   };
-  mat.customProgramCacheKey = () => 'terrain-layered-snow-v6';
+  mat.customProgramCacheKey = () => 'terrain-layered-grit-v7';
   return mat;
 }
 

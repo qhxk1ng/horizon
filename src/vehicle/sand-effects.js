@@ -82,33 +82,40 @@ class SandGrains {
 }
 
 export class SandTracks {
-  constructor(world) {
+  constructor(world, soilDetail = null) {
     this.world = world;
-    const g = new THREE.BufferGeometry(), vertices = MAX_TRACKS * CROSS.length * 2;
+    this.capacity = soilDetail ? 2400 : MAX_TRACKS;
+    this.segmentLength = soilDetail ? 0.48 : 0.28;
+    this.liftHeight = soilDetail ? 0.058 : 0.016;
+    const g = new THREE.BufferGeometry(), vertices = this.capacity * CROSS.length * 2;
     this.position = new THREE.BufferAttribute(new Float32Array(vertices * 3), 3).setUsage(THREE.DynamicDrawUsage);
     this.detail = new THREE.BufferAttribute(new Float32Array(vertices * 4), 4).setUsage(THREE.DynamicDrawUsage);
     this.color = new THREE.BufferAttribute(new Float32Array(vertices * 3), 3).setUsage(THREE.DynamicDrawUsage);
-    const idx = new Uint16Array(MAX_TRACKS * (CROSS.length - 1) * 6);
-    for (let i = 0; i < MAX_TRACKS; i++) for (let k = 0; k < CROSS.length - 1; k++) {
+    const idx = new Uint16Array(this.capacity * (CROSS.length - 1) * 6);
+    for (let i = 0; i < this.capacity; i++) for (let k = 0; k < CROSS.length - 1; k++) {
       const a = i * CROSS.length * 2 + k, b = a + CROSS.length;
       idx.set([a, b, a + 1, a + 1, b, b + 1], (i * (CROSS.length - 1) + k) * 6);
     }
     g.setAttribute('position', this.position); g.setAttribute('aDetail', this.detail); g.setAttribute('color', this.color);
     g.setIndex(new THREE.BufferAttribute(idx, 1)); g.setDrawRange(0, 0);
     this.material = new THREE.ShaderMaterial({
-      uniforms: { ...fogUniforms(), time: { value: 0 }, light: { value: 1 } },
+      defines: soilDetail ? { SOIL_RUT: 1 } : {},
+      uniforms: { ...fogUniforms(), time: { value: 0 }, light: { value: 1 }, soilDetail: { value: soilDetail } },
       fog: true, transparent: true, depthWrite: false, side: THREE.DoubleSide,
       polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
       vertexShader: `attribute vec4 aDetail; attribute vec3 color;
-        varying vec4 vDetail; varying vec3 vColor;
+        varying vec4 vDetail; varying vec3 vColor; varying vec2 vGround;
         #include <fog_pars_vertex>
-        void main(){ vDetail=aDetail; vColor=color;
+        void main(){ vDetail=aDetail; vColor=color; vGround=position.xz;
           vec4 mvPosition = modelViewMatrix * vec4(position,1.0);
           gl_Position = projectionMatrix * mvPosition;
           #include <fog_vertex>
         }`,
       fragmentShader: `uniform float time; uniform float light;
-        varying vec4 vDetail; varying vec3 vColor;
+        varying vec4 vDetail; varying vec3 vColor; varying vec2 vGround;
+        #ifdef SOIL_RUT
+          uniform sampler2D soilDetail;
+        #endif
         #include <fog_pars_fragment>
         void main(){
           float x=abs(vDetail.x);
@@ -120,15 +127,22 @@ export class SandTracks {
           float age=time-vDetail.z;
           float fade=1.0-smoothstep(55.0,95.0,age);
           float alpha=edge*fade*vDetail.w*(0.28+groove*0.28+tread*0.14);
-          if(alpha<0.006)discard;
           vec3 shade=vColor*(0.62+ridge*0.57-tread*0.1)*light;
+          #ifdef SOIL_RUT
+            vec2 chips=texture2D(soilDetail,vGround*0.52).gb;
+            alpha*=mix(0.56,0.98,chips.x);
+            shade=vColor*(0.54+ridge*0.65-tread*0.11+chips.y*0.25)*light;
+          #endif
+          if(alpha<0.006)discard;
           gl_FragColor=vec4(shade,alpha);
           #include <fog_fragment>
         }`,
     });
     this.mesh = new THREE.Mesh(g, this.material);
-    this.mesh.name = 'sand-tire-impressions'; this.mesh.frustumCulled = false; this.mesh.renderOrder = 2;
+    this.mesh.name = soilDetail ? 'compacted-soil-ruts' : 'sand-tire-impressions';
+    this.mesh.frustumCulled = false; this.mesh.renderOrder = 2;
     this.last = new Map(); this.cursor = 0; this.count = 0; this.time = 0;
+    this.lastWrite = 0;
     this._surfaceColor = new THREE.Color();
   }
 
@@ -150,7 +164,7 @@ export class SandTracks {
     const next = { x, z, rx, rz, width, strength, along: (prev?.along ?? 0) + distance };
     if (prev && distance < 6) {
       // Short pieces follow dune slopes and never cut across the heightfield.
-      const steps = Math.ceil(distance / 0.28);
+      const steps = Math.ceil(distance / this.segmentLength);
       let from = prev;
       for (let s = 1; s <= steps; s++) {
         const t = s / steps;
@@ -165,24 +179,35 @@ export class SandTracks {
 
   segment(from, to) {
     const start = this.cursor * CROSS.length * 2;
-    this.cursor = (this.cursor + 1) % MAX_TRACKS; this.count = Math.min(MAX_TRACKS, this.count + 1);
+    this.cursor = (this.cursor + 1) % this.capacity; this.count = Math.min(this.capacity, this.count + 1);
+    this.lastWrite = this.time;
     for (let row = 0; row < 2; row++) {
       const p = row ? to : from, col = this.sampleColor(p.x, p.z);
       for (let k = 0; k < CROSS.length; k++) {
         const cross = CROSS[k], v = start + row * CROSS.length + k;
         const x = p.x + p.rx * cross * p.width, z = p.z + p.rz * cross * p.width;
         const berm = Math.exp(-(((Math.abs(cross) - 0.52) * 14) ** 2)) * 0.022;
-        this.position.array.set([x, this.world.hf.height(x, z) + 0.016 + berm, z], v * 3);
+        this.position.array.set([x, this.world.hf.height(x, z) + this.liftHeight + berm, z], v * 3);
         this.detail.array.set([cross, p.along, this.time, p.strength], v * 4);
         this.color.array.set([col.r, col.g, col.b], v * 3);
       }
     }
     this.mesh.geometry.setDrawRange(0, this.count * (CROSS.length - 1) * 6);
-    this.position.needsUpdate = this.detail.needsUpdate = this.color.needsUpdate = true;
+    for (const attr of [this.position, this.detail, this.color]) {
+      const offset = start * attr.itemSize, length = CROSS.length * 2 * attr.itemSize;
+      const last = attr.updateRanges.at(-1);
+      if (last && last.start + last.count === offset) last.count += length;
+      else attr.addUpdateRange(offset, length);
+      attr.needsUpdate = true;
+    }
   }
 
   update(dt, light) {
     this.time += dt;
+    if (this.count && this.time - this.lastWrite >= 95) {
+      this.count = this.cursor = 0;
+      this.mesh.geometry.setDrawRange(0, 0);
+    }
     this.material.uniforms.time.value = this.time;
     this.material.uniforms.light.value = light;
   }

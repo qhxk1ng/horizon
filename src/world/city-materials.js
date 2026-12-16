@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import { useFarShadow } from '../render/farshadow.js';
 import { getMaxAnisotropy } from './textures.js';
+import { buildingFinish, getBuildingDetail } from './architecture-materials.js';
 
 export const FACADE = { GLASS: 0, MASONRY: 1, BRICK: 2, SIDING: 3, RIBBON: 4 };
 
@@ -21,6 +22,23 @@ const COMMON_GLSL = /* glsl */`
   float fBand(float x, float a, float b, float aa) { return smoothstep(a - aa, a + aa, x) * (1.0 - smoothstep(b - aa, b + aa, x)); }
 `;
 
+const WINDOW_GLSL = /* glsl */`
+  // A pane is shaded from a shallow virtual interior. The camera ray meets a
+  // back wall or a dark reveal where it leaves the opening, all within one quad.
+  vec3 fInterior(vec2 paneUv, vec2 ray, float v, float shade, float aa, out float transmission) {
+    vec2 back = paneUv - ray;
+    vec2 margin = min(back, 1.0 - back);
+    float reveal = smoothstep(-aa, aa, min(margin.x, margin.y));
+    float ceiling = smoothstep(.76, .98, back.y);
+    float reflectedLight = .5 + .5 * smoothstep(.0, .8, back.y);
+    vec3 wall = mix(vec3(.045, .056, .060), vec3(.16, .136, .104), v);
+    vec3 room = wall * reflectedLight + vec3(.10, .092, .071) * ceiling;
+    room = mix(room, mix(vec3(.21, .23, .24), vec3(.38, .32, .23), v), shade);
+    transmission = mix(.25, .6 + .4 * ceiling, reveal) * (1.0 - shade * .58);
+    return mix(vec3(.022, .027, .029) + .032 * ceiling, room, reveal);
+  }
+`;
+
 // Facade coordinates: u across the wall (m), the wall's width, height above the
 // box bottom (m) and the box height. Custom landmark geometry supplies its own
 // mapping in a 'facade' attribute; plain boxes derive it from the instance scale.
@@ -31,6 +49,7 @@ const VERTEX_PARS = /* glsl */`
   varying vec3 vFWorldNormal;
   varying vec3 vFSeed;
   varying vec3 vFWorld;
+  varying vec3 vFTangent;
 `;
 const VERTEX_MAIN = /* glsl */`
   vec3 fScale = vec3(1.0), fOrigin = vec3(0.0);
@@ -44,11 +63,13 @@ const VERTEX_MAIN = /* glsl */`
     fNrmMat = fNrmMat * mat3(instanceMatrix);
   #endif
   vFWorldNormal = normalize(fNrmMat * normal);
+  bool sideFace = abs(normal.x) > abs(normal.z);
+  vFTangent = normalize(fNrmMat * (sideFace ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
   vFSeed = fOrigin;
   if (facade.y > 0.0) {
     vFacade = facade;
+    vFTangent = abs(normal.y) < .98 ? normalize(cross(vec3(0.0, 1.0, 0.0), vFWorldNormal)) : vFTangent;
   } else {
-    bool sideFace = abs(normal.x) > abs(normal.z);
     float fw = sideFace ? fScale.z : fScale.x;
     vFacade = vec4((sideFace ? position.z * fScale.z : position.x * fScale.x) + fw * 0.5, fw, position.y * fScale.y + fScale.y * 0.5, fScale.y);
   }
@@ -69,14 +90,35 @@ function facadeFragment(kind, o) {
   float px = max(fwidth(u), fwidth(y));
   float aa = px * .75 + .002;
   float far = smoothstep(.06, .45, px);
+  float roomDetail = 1.0 - smoothstep(.028, .14, px);
   bool roof = vFNormal.y > .5, under = vFNormal.y < -.5;
   float pane = 0.0, fRough = .86, fMetal = 0.0, lit = 0.0;
+  float roomLight = 1.0;
   vec2 fBump = vec2(0.0);
-  float wallGrain = fNoise(vec2(u * 4.5, y * 4.5) + vFSeed.xz) - 0.5;
+  vec2 materialUV = roof ? vFWorld.xz : vec2(u, y);
+  vec2 buildingOffset = fract(vFSeed.xz * vec2(.031, .047));
+  vec4 surface = texture2D(tBuildingDetail, materialUV / vec2(3.6, 7.5) + buildingOffset) - .5;
+  float runoff = smoothstep(.025, .31, surface.a);
+  float plinth = 1.0 - smoothstep(.18, 1.35, y);
+  vec2 windowRay = vec2(0.0);
+  float reflectivity = .0;
+  vec3 reflectedSky = vec3(0.0);
+  if (!roof && !under) {
+    vec3 facing = normalize(vFWorldNormal), viewRay = normalize(cameraPosition - vFWorld);
+    float incidence = clamp(dot(viewRay, facing), 0.0, 1.0);
+    float grazing = 1.0 - incidence;
+    reflectivity = .15 + .52 * grazing * grazing * grazing;
+    float elevation = 2.0 * facing.y * incidence - viewRay.y;
+    reflectedSky = mix(vec3(.12, .13, .12), vec3(.25, .40, .54), smoothstep(-.28, .12, elevation));
+    reflectedSky = mix(reflectedSky, vec3(.105, .23, .40), smoothstep(.06, .7, elevation));
+    if (roomDetail > .0) {
+      windowRay = clamp(vec2(dot(viewRay, vFTangent), viewRay.y) / max(.35, incidence), -1.7, 1.7);
+    }
+    fBump = surface.rg * .15 * (1.0 - smoothstep(.025, .12, px));
+    fRough = clamp(.86 + surface.b * .32 + runoff * .08, .64, .99);
+  }
   vec3 litCol = mix(vec3(1.0, .7, .42), vec3(.82, .9, 1.0), step(.72, fHash(vFSeed.xz + 1.9)));
-  vec3 col = wallCol;
-  // weathering: soft vertical streaks and a darker plinth line
-  col *= .93 + .1 * fNoise(vec2(u * 1.3, y * .06) + vFSeed.xz) - .05 * (1.0 - smoothstep(0.0, .7, y));
+  vec3 col = wallCol * (1.0 + surface.b * .43 - runoff * .19 - plinth * .18);
   ${kind === FACADE.BRICK ? /* glsl */`
     {
       vec2 bp = vec2(u / .225, y / .075);
@@ -89,7 +131,7 @@ function facadeFragment(kind, o) {
       col *= mix(bricked / max(wallCol, vec3(.001)), vec3(.97), 1.0 - bVis);
       float bx = fBand(bf.x, .89, .97, fwidth(bp.x) * 1.2) - fBand(bf.x, .03, .11, fwidth(bp.x) * 1.2);
       float by = fBand(bf.y, .75, .91, fwidth(bp.y) * 1.2) - fBand(bf.y, .09, .25, fwidth(bp.y) * 1.2);
-      fBump += (vec2(bx, by) * .36 + wallGrain * .12) * bVis;
+      fBump += vec2(bx, by) * .36 * bVis;
     }` : ''}
   ${kind === FACADE.SIDING ? /* glsl */`
     {
@@ -97,12 +139,10 @@ function facadeFragment(kind, o) {
       float sy = fract(y / .17);
       col *= mix(.8 + .2 * smoothstep(.0, .3, sy), .94, 1.0 - sVis);
       fBump.y += (-.16 + fBand(sy, .02, .22, fwidth(y / .17) * 1.2) * .55) * sVis;
-      fBump.x += wallGrain * .06 * sVis;
     }` : ''}
   ${kind === FACADE.MASONRY ? /* glsl */`
     {
       float mVis = 1.0 - smoothstep(.02, .08, px);
-      fBump += vec2(wallGrain, fNoise(vec2(u * 4.5 + 3.1, y * 4.5 + 1.7)) - .5) * .16 * mVis;
       if (bseed2 > .55) {
         // dressed stone: staggered ashlar joints
         vec2 sp = vec2(u / 1.15 + .5 * mod(floor(y / .55), 2.0), y / .55);
@@ -126,15 +166,23 @@ function facadeFragment(kind, o) {
       float spandrel = ${o.spandrel.toFixed(2)} * step(.35, bseed2);
       float glassMask = fBand(f.x, mull, 1.0 - mull, aa / bw) * fBand(f.y, spandrel + .02, .985, aa / fh) * step(y, H - .6);
       float v = fHash(id + floor(vFSeed.xz));
-      vec3 glass = wallCol * (.72 + .38 * v);
-      vec3 frame = mix(wallCol * .45, vec3(.78, .8, .8), ${o.lightFrames ? '1.0' : 'step(.6, bseed)'});
-      vec3 spand = wallCol * .5 + .04;
+      vec3 glass = wallCol * (.37 + .32 * v);
+      if (roomDetail > .0 && glassMask > .0) {
+        vec2 size = vec2((1.0 - 2.0 * mull) * bw, (1.0 - spandrel - .02) * fh);
+        vec2 paneUv = (f - vec2(mull, spandrel + .02)) * vec2(bw, fh) / size;
+        float shade = step(.48, v) * smoothstep(v, v + .025 + aa / fh, paneUv.y - windowRay.y * .1);
+        glass = mix(glass, fInterior(paneUv, windowRay * .52 / size, v, shade, .035 + aa / bw, roomLight), roomDetail * .82);
+      }
+      glass = mix(glass, reflectedSky * mix(.75, 1.13, v), reflectivity);
+      vec3 frame = mix(col * .54, vec3(.46, .49, .49), ${o.lightFrames ? '1.0' : 'step(.6, bseed)'});
+      vec3 spand = col * .48 + .025;
+      spand *= .87 + .22 * v;
       vec3 opaque = mix(frame, spand, fBand(f.y, .02, spandrel, aa / fh) * fBand(f.x, mull, 1.0 - mull, aa / bw));
       float avg = (1.0 - 2.0 * mull) * (1.0 - spandrel);
       pane = mix(glassMask, avg, far);
       col = mix(opaque, glass, pane);
-      fRough = mix(.5, .03 + .14 * v, pane);
-      fMetal = mix(.55, .9, pane);
+      fRough = mix(.54, .1 + .17 * v + runoff * .09, pane);
+      fMetal = mix(.38, .30, pane);
       vec2 paneWarp = vec2(v - .5, fHash(id * 2.31 + vFSeed.zx) - .5);
       fBump = paneWarp * .055 * glassMask * (1.0 - far);
       lit = glassMask * step(.58, fHash(id * 1.37 + vFSeed.xz)) * (.3 + .7 * v * v);
@@ -150,11 +198,17 @@ function facadeFragment(kind, o) {
       vec2 rid = vec2(floor(u / 1.25), idy);
       float v = fHash(rid + vFSeed.xz);
       float blind = step(.45, v) * step(1.0 - (.25 + .5 * fHash(vec2(floor(u / 5.0), idy) + vFSeed.zx)), (fy - .34) / .54);
-      vec3 glass = mix(vec3(.07, .085, .1), vec3(.62, .58, .5), blind * .8);
+      vec3 glass = mix(vec3(.05, .064, .075), vec3(.27, .24, .19), blind * .8);
+      if (roomDetail > .0 && band * mullion > .0) {
+        vec2 size = vec2(1.25, .54 * fh);
+        vec2 paneUv = vec2(fract(u / 1.25), (fy - .34) / .54);
+        glass = mix(glass, fInterior(paneUv, windowRay * .42 / size, v, blind, .035 + aa / size.x, roomLight), roomDetail * .75);
+      }
+      glass = mix(glass, reflectedSky, reflectivity * (1.0 - .5 * blind));
       pane = mix(band * mullion, .5, far);
       col = mix(col, glass, pane);
-      fRough = mix(.85, mix(.06, .55, blind), pane);
-      fMetal = mix(0.0, .6 * (1.0 - blind), pane);
+      fRough = mix(fRough, mix(.16, .45, blind), pane);
+      fMetal = mix(0.0, .29 * (1.0 - blind), pane);
       vec2 ribWarp = vec2(v - .5, fHash(rid * 1.9 + vFSeed.zx) - .5);
       fBump = mix(fBump, ribWarp * .05, band * mullion * (1.0 - far));
       lit = band * mullion * step(.5, fHash(vec2(floor(u / 3.0), idy) + vFSeed.xz * 1.3));
@@ -195,44 +249,54 @@ function facadeFragment(kind, o) {
       float v = fHash(id + floor(vFSeed.xz)), v2 = fHash(id * 1.71 + vFSeed.zx);
       float wy = (fy - y0) / wh;
       float blind = step(.42, v) * step(1.0 - (.15 + .7 * v2), wy);
-      vec3 shade = mix(vec3(.82, .76, .62), vec3(.55, .62, .66), step(.7, v2));
-      vec3 glass = mix(vec3(.05, .06, .07) + .04 * v, shade * .7, blind) * recess;
+      vec3 shade = mix(vec3(.29, .245, .18), vec3(.21, .25, .26), step(.7, v2));
+      vec3 glass = mix(vec3(.037, .049, .056) + .032 * v, shade, blind);
+      if (roomDetail > .0 && win > .0) {
+        vec2 size = vec2(ww * bw, wh * fh);
+        vec2 paneUv = vec2((fx - x0) / ww, wy);
+        float innerBlind = step(.42, v) * smoothstep(1.0 - (.15 + .7 * v2), 1.035 - (.15 + .7 * v2) + aa / fh, wy - windowRay.y * .14);
+        glass = mix(glass, fInterior(paneUv, windowRay * .36 / size, v2, innerBlind, .035 + aa / size.x, roomLight), roomDetail);
+      }
+      glass = mix(glass, reflectedSky, reflectivity * (1.0 - .55 * blind)) * recess;
       ${kind === FACADE.BRICK ? `
       float muntin = 1.0 - fBand(fract((fx - x0) / ww * 4.0), .06, .94, aa * 4.0 / (ww * bw)) * fBand(fract(wy * 3.0), .06, .94, aa * 3.0 / (wh * fh));
-      glass = mix(glass, vec3(.12, .13, .12), muntin * (1.0 - far));` : ''}
+      glass = mix(glass, vec3(.12, .13, .12), muntin * (1.0 - far));
+      roomLight *= 1.0 - .83 * muntin;` : ''}
       float avg = ww * wh * (nb * bw / fw) * .9;
       pane = mix(win, avg, far);
       col = mix(col, glass, pane);
-      fRough = mix(fRough, mix(.07, .6, blind), pane);
-      fMetal = mix(0.0, .55 * (1.0 - blind), pane);
+      fRough = mix(fRough, mix(.15, .47, blind), pane);
+      fMetal = mix(0.0, .26 * (1.0 - blind), pane);
       fBump = mix(fBump, vec2(v - .5, v2 - .5) * .04, pane * (1.0 - far));
       lit = win * step(${kind === FACADE.SIDING ? '.55' : '.62'}, v2) * (.25 + .75 * v * v);
     }` : ''}
   if (roof) {
     // tar-and-gravel or white membrane roofs
     float m = fHash(floor(vFSeed.xz * .25) + 3.3);
-    float gravelR = fNoise(vFWorld.xz * 2.4);
-    col = mix(vec3(.36, .36, .35), vec3(.64, .63, .6), m) * (.82 + .3 * fNoise(vFWorld.xz * 1.7));
+    col = mix(vec3(.32, .32, .31), vec3(.59, .58, .55), m) * (1.0 + surface.b * .42);
     col = mix(col, vec3(.78, .78, .76), step(.78, m));
     fRough = .93; fMetal = 0.0; pane = 0.0; lit = 0.0;
-    fBump = vec2(gravelR - .5, fNoise(vFWorld.xz * 2.4 + 3.7) - .5) * .25;
+    fBump = surface.rg * .22;
   }
   if (under) { col *= .4; lit = 0.0; fBump = vec2(0.0); }
   diffuseColor.rgb = col;
-  vec3 fEmit = litCol * lit;
+  vec3 fEmit = litCol * lit * mix(1.0, roomLight, roomDetail);
 `;
 }
 
 function patchFacade(mat, kind, options) {
   mat.onBeforeCompile = (shader) => {
+    shader.uniforms.tBuildingDetail = { value: getBuildingDetail() };
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>\n${VERTEX_PARS}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n${VERTEX_MAIN}`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
-        varying vec4 vFacade; varying vec3 vFNormal; varying vec3 vFWorldNormal; varying vec3 vFSeed; varying vec3 vFWorld;
+        uniform sampler2D tBuildingDetail;
+        varying vec4 vFacade; varying vec3 vFNormal; varying vec3 vFWorldNormal; varying vec3 vFSeed; varying vec3 vFWorld; varying vec3 vFTangent;
         ${NO_COLOR}
-        ${COMMON_GLSL}`)
+        ${COMMON_GLSL}
+        ${WINDOW_GLSL}`)
       .replace('#include <color_fragment>', facadeFragment(kind, options))
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n roughnessFactor = fRough;')
       .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n metalnessFactor = fMetal;')
@@ -246,7 +310,7 @@ function patchFacade(mat, kind, options) {
         }`)
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n totalEmissiveRadiance *= fEmit;');
   };
-  mat.customProgramCacheKey = () => `sf-facade-${kind}-${options.floor}-${options.spandrel}-${options.lightFrames}-${options.bay}-v2`;
+  mat.customProgramCacheKey = () => `sf-facade-${kind}-${options.floor}-${options.spandrel}-${options.lightFrames}-${options.bay}-v3`;
 }
 
 export function facade(props, kind, options = {}) {
@@ -473,7 +537,7 @@ export function makeCityMaterials(props) {
     siding: facade(props, FACADE.SIDING, { floor: 3.4 }),
     ribbon: facade(props, FACADE.RIBBON, { floor: 3.1 }),
     paint: std({ roughness: .72 }),
-    stucco: std({ roughness: .9 }),
+    stucco: useFarShadow(buildingFinish(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .9 }))),
     metal: std({ roughness: .45, metalness: .45 }),
     chrome: std({ roughness: .22, metalness: .9 }),
     window: windowGlass(props),

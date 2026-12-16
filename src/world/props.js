@@ -5,13 +5,14 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { LOCATIONS } from './worldgen.js';
 import { WORLD, GAME_TITLE, FESTIVAL_NAME } from '../config.js';
 import { makeTextTexture, makeSmokeTexture } from './textures.js';
-import { makeArchitecturalMaterials } from './architecture-materials.js';
+import { buildingFinish, makeArchitecturalMaterials } from './architecture-materials.js';
 import { atmo, fogUniforms } from './sky.js';
 import { mulberry32 } from '../core/math.js';
 import { buildCircuit } from './circuit-props.js';
 import { buildDistrictLandmarks } from './district-props.js';
 import { buildCity } from './city-props.js';
 import { cityMask } from './districts.js';
+import { SceneryDebris } from './scenery-debris.js';
 
 const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
@@ -164,6 +165,7 @@ export class Props {
     this.world = game.world;
     this.group = new THREE.Group();
     this.group.name = 'props';
+    this.debris = new SceneryDebris(this.group, (x, z) => this.world.height(x, z));
     this.animated = [];
     this.nightMats = [];
     this.smashables = [];
@@ -793,8 +795,12 @@ export class Props {
     const c = Math.cos(AF.angle),
       s = Math.sin(AF.angle);
     const col = this.game.collision;
-    const hangarMat = std(0xb8bcc2, { metalness: 0.6, roughness: 0.45 });
-    const roofMat = std(0x8a9096, { metalness: 0.7, roughness: 0.35 });
+    const hangarMat = buildingFinish(std(0xb3b9bc, { metalness: .25, roughness: .54 }), { metal: true });
+    const roofMat = buildingFinish(std(0x858e92, { metalness: .44, roughness: .51 }), { metal: true, width: 44, height: 40 });
+    const frontGeometry = new THREE.CircleGeometry(14, 24, 0, Math.PI);
+    const frontUV = frontGeometry.getAttribute('uv');
+    const frontPosition = frontGeometry.getAttribute('position');
+    for (let i = 0; i < frontUV.count; i++) frontUV.setXY(i, frontPosition.getX(i) + 14, frontPosition.getY(i));
     const A = this.archMaterials;
     for (let k = -1; k <= 1; k++) {
       const u = k * 70,
@@ -810,7 +816,8 @@ export class Props {
       hull.rotation.y = Math.PI / 2;
       hull.position.y = 0;
       hull.castShadow = true;
-      const front = new THREE.Mesh(new THREE.CircleGeometry(14, 24, 0, Math.PI), hangarMat);
+      const front = new THREE.Mesh(frontGeometry, hangarMat);
+      hull.receiveShadow = front.receiveShadow = true;
       front.position.set(0, 0, 20.01);
       g.add(hull, front);
       const ribs = [];
@@ -842,9 +849,11 @@ export class Props {
     const x = AF.x + c * u - s * v,
       z = AF.z + s * u + c * v;
     const y = this.h(x, z);
-    const tw = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 3, 18, 12), std(0xefefef));
+    const concrete = buildingFinish(std(0xd2cbbd, { metalness: 0, roughness: .85 }), { width: 16.5, height: 18 });
+    const tw = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 3, 18, 12), concrete);
     tw.position.set(x, y + 9, z);
     tw.castShadow = true;
+    tw.receiveShadow = true;
     const cab = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 3.6, 3.6, 12), new THREE.MeshPhysicalMaterial({ color: 0x223344, metalness: 0.2, roughness: 0.05 }));
     cab.position.set(x, y + 19.8, z);
     const capm = new THREE.Mesh(new THREE.CylinderGeometry(4.6, 4.6, 0.6, 12), std(0x333333));
@@ -1014,13 +1023,19 @@ export class Props {
     const post = new THREE.BoxGeometry(0.14, 1.2, 0.14);
     post.translate(0, 0.6, 0);
     const rail = new THREE.BoxGeometry(0.06, 0.12, 3.1);
-    const railGeo = mergeGeometries([rail.clone().translate(0, 0.45, -1.5), rail.clone().translate(0, 0.95, -1.5)]);
+    const railPieces = [rail.clone().translate(0, 0.45, -1.5), rail.translate(0, 0.95, -1.5)];
+    const railGeo = mergeGeometries(railPieces);
     const wood = this.archMaterials.wood;
     const ms = [];
     for (let i = 0; i < n; i++) ms.push(mat4(f[i * 4], f[i * 4 + 1] - 0.05, f[i * 4 + 2], f[i * 4 + 3]));
     const posts = this.chunked(post, wood, ms, { maxDist: 420 });
     const rails = this.chunked(railGeo, wood, ms, { maxDist: 420 });
-    for (let i = 0; i < n; i++) this.addSmashable({ x: f[i * 4], z: f[i * 4 + 2], y: f[i * 4 + 1], r: 0.7, kind: 'fence', mass: 20, parts: [posts[i], rails[i]], m0: ms[i] });
+    for (let i = 0; i < n; i++) {
+      const x = f[i * 4], y = f[i * 4 + 1], z = f[i * 4 + 2], angle = f[i * 4 + 3];
+      const c = Math.cos(angle), s = -Math.sin(angle);
+      const shape = { x: x + s * 1.5, z: z - c * 1.5, hx: 0.085, hz: 1.61, c, s, y0: y - 0.06, y1: y + 1.15 };
+      this.addSmashable({ x, y, z, kind: 'fence', mass: 20, breakSpeed: 3.8, shape, parts: [posts[i], rails[i]], railPieces, m0: ms[i] });
+    }
   }
 
   buildTurbines(t) {
@@ -1194,14 +1209,22 @@ export class Props {
 
   addSmashable(o) {
     this.game.collision.addSmashable(o);
-    o.onSmash = (obj) => this.smashed(obj);
+    o.onSmash = (obj, phys, speed) => this.smashed(obj, phys, speed);
     this.smashables.push(o);
     return o;
   }
 
-  smashed(o) {
+  smashed(o, phys, speed) {
     const z0 = new THREE.Matrix4().makeScale(0, 0, 0).setPosition(o.x, o.y, o.z);
-    for (const [im, k] of o.parts) {
+    for (let i = 0; i < o.parts.length; i++) {
+      const [im, k] = o.parts[i];
+      im.getMatrixAt(k, _m);
+      if (o.railPieces && i === 1) {
+        this.debris.throwPart(o.railPieces[0], im.material, _m, phys.vel, speed, -1);
+        this.debris.throwPart(o.railPieces[1], im.material, _m, phys.vel, speed, 1);
+      } else {
+        this.debris.throwPart(im.geometry, im.material, _m, phys.vel, speed, i ? 1 : -1);
+      }
       im.setMatrixAt(k, z0);
       im.instanceMatrix.needsUpdate = true;
     }
@@ -1222,6 +1245,7 @@ export class Props {
   }
 
   update(dt, env) {
+    this.debris.update(dt);
     // draw distance per cell; shadows only for cells near the camera
     const cam = this.game.camera.position;
     for (const c of this.chunks) {

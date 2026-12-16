@@ -182,7 +182,7 @@ export class Game {
     this.skills.onSkill = (name) => {
       if (name !== 'WRECKED' && name !== 'WRECKER' && name !== 'SUPER WRECKER' && name !== 'TRADE PAINT') this.audio.ui('skill');
     };
-    this.collision.onSmash = (o, phys, speed) => this.onSmash(o, phys, speed);
+    this.collision.onSmash = (o, phys, speed, contact) => this.onSmash(o, phys, speed, contact);
     onProgress?.(0.93, 'Detailing the cars');
     await carAssetsReady;
     onProgress?.(0.94, 'Placing events');
@@ -820,11 +820,11 @@ export class Game {
   }
 
   // ---------------------------------------------------------------- world interactions
-  onSmash(o, phys, speed) {
+  onSmash(o, phys, speed, contact = o) {
     const isPlayer = phys === this.player.physics;
     if (isPlayer) this.audio.smash();
     const col = o.kind === 'bush' ? [0.3, 0.45, 0.2] : o.kind === 'board' ? [1.0, 0.55, 0.1] : o.kind === 'post' ? [0.85, 0.85, 0.82] : [0.55, 0.42, 0.3];
-    this.effects.debris(o.x, o.y, o.z, phys.vel.x, phys.vel.z, col, o.kind === 'board' ? 34 : o.kind === 'post' ? 6 : 12);
+    this.effects.debris(contact.x, contact.y, contact.z, phys.vel.x, phys.vel.z, col, o.kind === 'board' ? 34 : o.kind === 'post' ? 6 : 12);
     if (o.onSmash) o.onSmash(o, phys, speed);
     if (isPlayer && o.kind !== 'board') this.skills.wreck(o.kind);
   }

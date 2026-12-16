@@ -153,17 +153,19 @@ export function makeDirtRoadMask() {
   return finish(tex, { srgb: false });
 }
 
-// Road surface textures: u across the road (0..1), v along (repeats every `len` metres)
+// Road surface textures: u across the road (0..1), v along (repeats every `len` metres).
+// Snow and regular roads share the underlying painted asphalt.
+const roadTextures = new Map();
 export function makeRoadTexture(kind) {
-  const BW = 512,
-    BH = 1024;
-  const W = 1024,
-    H = 2048;
+  if (roadTextures.has(kind)) return roadTextures.get(kind);
+  const BW = 256, BH = 512;
+  const W = kind === 'junction' ? BW : 512;
+  const H = kind === 'junction' ? BH : 1024;
   const baseCanvas = canvas(BW, BH);
   const bg = baseCanvas.getContext('2d');
   const c = canvas(W, H);
   const g = c.getContext('2d');
-  const rnd = mulberry32(kind.length * 977 + 13);
+  const rnd = mulberry32([...kind].reduce((seed, letter) => seed * 31 + letter.charCodeAt(0), 13));
   const n = new SimplexNoise(mulberry32(kind.length * 31 + 5));
   const img = bg.createImageData(BW, BH);
   const d = img.data;
@@ -191,11 +193,11 @@ export function makeRoadTexture(kind) {
         gg = gg * (1 - grassy * 0.5) + 104 * grassy * 0.5;
         b = b * (1 - grassy * 0.5) + 50 * grassy * 0.5;
       } else {
-        const big = tileNoise(n, u * 0.5, v, 5);
+        const big = tileNoise(n, u, v, 5);
         const med = tileNoise(n, u, v, 22);
         const fine = hashf(x, y) - 0.5;
         const agg = hashf(x * 3 + 1, y * 7 + 3) > 0.985 ? 0.12 : 0;
-        base = (runway ? 0.46 : track ? 0.25 : 0.3) + big * 0.03 + med * 0.03 + fine * (track ? 0.05 : 0.08) + agg * (track ? 0.4 : 1);
+        base = (runway ? 0.46 : track ? 0.25 : 0.3) + big * 0.034 + med * 0.025 + fine * 0.025 + agg * 0.32;
         // worn tyre tracks in each lane
         if (!runway && !track) {
           const lanes = kind === 'highway' ? 4 : 2;
@@ -216,34 +218,68 @@ export function makeRoadTexture(kind) {
   bg.putImageData(img, 0, 0);
   g.drawImage(baseCanvas, 0, 0, W, H);
   if (!dirt) {
-    // subtle weathered crack hairlines and branched tar repairs at high resolution
-    g.lineCap = 'round';
-    g.lineJoin = 'round';
-    for (let k = 0; k < (track ? 0 : 18); k++) {
-      let x = rnd() * W,
-        y = rnd() * H;
-      g.strokeStyle = `rgba(10,11,13,${0.26 + rnd() * 0.14})`;
-      g.lineWidth = 1.4 + rnd() * 0.8;
-      g.beginPath();
-      g.moveTo(x, y);
-      for (let s = 0; s < 10; s++) {
-        x += (rnd() - 0.5) * 46;
-        y += (rnd() - 0.3) * 68;
-        g.lineTo(x, y);
+    if (!track && kind !== 'junction') {
+      // Broken edges and tar seams in older repairs. Draw across the repeating
+      // boundary so a patch never gets clipped by the end of the road tile.
+      g.lineCap = g.lineJoin = 'round';
+      for (let k = 0; k < 8; k++) {
+        const x = (0.09 + rnd() * 0.82) * W;
+        const y = rnd() * H;
+        const width = 8 + rnd() * 54;
+        const length = 24 + rnd() * 85;
+        const skew = (rnd() - 0.5) * length * 0.36;
+        const newer = rnd() < 0.66;
+        g.fillStyle = newer ? 'rgba(25,27,30,.18)' : 'rgba(158,153,145,.12)';
+        g.strokeStyle = 'rgba(30,29,29,.28)';
+        g.lineWidth = 0.65;
+        for (const offset of [-H, 0, H]) {
+          const top = y + offset;
+          g.beginPath();
+          g.moveTo(x, top);
+          g.lineTo(x + width * 0.72, top + skew);
+          g.lineTo(x + width, top + length * 0.35);
+          g.lineTo(x + width * 0.86, top + length);
+          g.lineTo(x - width * 0.12, top + length * 0.78);
+          g.closePath();
+          g.fill();
+          g.stroke();
+        }
       }
-      g.stroke();
-    }
-    // tar patches (softened edges)
-    for (let k = 0; k < (track ? 0 : 6); k++) {
-      const px = rnd() * W, py = rnd() * H, pw = 36 + rnd() * 140, ph = 40 + rnd() * 220;
-      g.fillStyle = `rgba(18,19,21,${0.12 + rnd() * 0.16})`;
-      g.fillRect(px, py, pw, ph);
+      for (let k = 0; k < 22; k++) {
+        let x = rnd() * W, y = rnd() * H;
+        const crack = [[x, y]];
+        for (let segment = 0; segment < 7; segment++) {
+          x += (rnd() - 0.5) * 15;
+          y += (rnd() - 0.22) * 20;
+          crack.push([x, y]);
+        }
+        g.strokeStyle = `rgba(19,20,21,${0.18 + rnd() * 0.16})`;
+        g.lineWidth = 0.55 + rnd() * 0.45;
+        for (const offset of [-H, 0, H]) {
+          g.beginPath();
+          g.moveTo(crack[0][0], crack[0][1] + offset);
+          for (let point = 1; point < crack.length; point++) g.lineTo(crack[point][0], crack[point][1] + offset);
+          g.stroke();
+        }
+      }
     }
     const line = (u, w, color, dash) => {
+      const x = (u - w / 2) * W, width = w * W;
       g.fillStyle = color;
-      const x = u * W - (w * W) / 2;
-      if (!dash) g.fillRect(x, 0, w * W, H);
-      else for (let y = 0; y < H; y += dash[0] + dash[1]) g.fillRect(x, y, w * W, dash[0]);
+      const length = dash?.[0] ?? H;
+      const period = dash ? dash[0] + dash[1] : H;
+      for (let y = 0; y < H - 0.5; y += period) {
+        g.fillRect(x, y, width, length);
+        // Small chips within the stripe expose the asphalt without covering
+        // the entire road in high-frequency paint noise.
+        for (let chip = 0; chip < length * 0.28; chip++) {
+          const dx = rnd() * width;
+          const dw = Math.min(width - dx, 0.45 + rnd() * 1.65);
+          g.fillStyle = rnd() < 0.7 ? 'rgba(70,69,66,.43)' : 'rgba(103,103,98,.27)';
+          g.fillRect(x + dx, y + rnd() * (length - 1), dw, 0.6 + rnd() * 1.7);
+        }
+        g.fillStyle = color;
+      }
     };
     const white = 'rgba(236,236,230,0.92)';
     const yellow = 'rgba(240,196,40,0.92)';
@@ -271,14 +307,10 @@ export function makeRoadTexture(kind) {
       line(0.98, 0.012, white);
       line(0.5, 0.012, white, [H * 0.45, H * 0.55]);
     }
-    // subtle paint distress / tyre abrasion speckles along stripes
-    for (let k = 0; k < 2200; k++) {
-      g.fillStyle = rnd() > 0.45 ? `rgba(42,43,45,${0.06 + rnd() * 0.14})` : `rgba(220,220,214,${0.04 + rnd() * 0.06})`;
-      g.fillRect(rnd() * W, rnd() * H, 1 + rnd() * 3, 2 + rnd() * 8);
-    }
   }
-  const tex = new THREE.CanvasTexture(c);
-  return finish(tex);
+  const texture = finish(new THREE.CanvasTexture(c));
+  roadTextures.set(kind, texture);
+  return texture;
 }
 
 // Spread colour of opaque texels into transparent ones so mip-mapping doesn't darken edges

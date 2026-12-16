@@ -80,12 +80,51 @@ test('partial steering at 200 km/h changes course promptly on dry asphalt', (t) 
     p.step(DT);
     maxSlip = Math.max(maxSlip, Math.abs(p.slipAngleBody));
     if (i === 90) {
-      assert.ok(Math.atan2(-p.vel.x, p.vel.z) > 2 * Math.PI / 180);
+      assert.ok(Math.atan2(-p.vel.x, p.vel.z) > 3.2 * Math.PI / 180);
     }
   }
-  assert.ok(Math.atan2(-p.vel.x, p.vel.z) > 6 * Math.PI / 180);
+  assert.ok(Math.atan2(-p.vel.x, p.vel.z) > 10 * Math.PI / 180);
   assert.ok(maxSlip < 5 * Math.PI / 180);
   assert.equal(p.grounded, 4);
+});
+
+test('a small steering input can move the car across a lane at 200 km/h', (t) => {
+  const p = car(CAR_BY_ID.gt3, SURF.ROAD, 200);
+  t.after(() => p.dispose());
+  p.autoGear = false;
+  p.gear = 5;
+  p.input.steer = 0.35;
+  p.input.throttle = 0.8;
+  for (let i = 0; i < 180; i++) p.step(DT);
+  assert.ok(-p.pos.x > 4 && p.pos.z > 80);
+  assert.ok(Math.abs(p.slipAngleBody) < 3 * Math.PI / 180);
+  assert.equal(p.grounded, 4);
+});
+
+test('at 200 km/h steering settles promptly on release and follows a quick direction change', (t) => {
+  const release = car(CAR_BY_ID.gt3, SURF.ROAD, 200);
+  const reverse = car(CAR_BY_ID.gt3, SURF.ROAD, 200);
+  for (const p of [release, reverse]) {
+    t.after(() => p.dispose());
+    p.autoGear = false;
+    p.gear = 5;
+    p.input.throttle = 0.55;
+    p.input.steer = 0.74;
+    for (let i = 0; i < 84; i++) p.step(DT);
+    assert.ok(Math.atan2(-p.vel.x, p.vel.z) > 3 * Math.PI / 180);
+  }
+  release.input.steer = 0;
+  reverse.input.steer = -0.66;
+  for (let i = 0; i < 48; i++) {
+    release.step(DT);
+    reverse.step(DT);
+  }
+  assert.ok(reverse.angVel.y > 0.5 * Math.PI / 180, 'yaw follows the opposite input within 400 ms');
+  for (let i = 0; i < 18; i++) release.step(DT);
+  assert.ok(Math.abs(release.angVel.y) < 1 * Math.PI / 180, 'yaw settles within 550 ms of release');
+  assert.ok(Math.abs(release.slipAngleBody) < 4 * Math.PI / 180);
+  assert.equal(release.grounded, 4);
+  assert.equal(reverse.grounded, 4);
 });
 
 test('parking steering cannot rotate the chassis; reverse steering curves the path', () => {

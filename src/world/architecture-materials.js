@@ -47,6 +47,91 @@ function makeTex(data, size, srgb) {
   return t;
 }
 
+let buildingDetail;
+
+// RG holds surface slopes, B mineral grain, A long runoff streaks. All channels
+// share one mip chain and are sampled in metres so large surfaces stay detailed.
+export function getBuildingDetail() {
+  if (buildingDetail) return buildingDetail;
+  const size = 128;
+  const data = new Uint8Array(size * size * 4);
+  const height = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = x / size, v = y / size, i = y * size + x;
+      const grit = tileNoise(u, v, 21, 111, 2) * .65 + hash2(x, y, size, 112) * .35;
+      const mottling = tileNoise(u, v, 5, 143, 3);
+      const runoff = tileNoise(u * 8, v, 4, 161, 3);
+      height[i] = grit * .7 + mottling * .3;
+      data[i * 4 + 2] = Math.round(128 + 100 * (.65 * mottling + .35 * grit));
+      data[i * 4 + 3] = Math.round(128 + 115 * runoff);
+    }
+  }
+  const at = (x, y) => height[((y + size) % size) * size + (x + size) % size];
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const i = (y * size + x) * 4;
+      data[i] = clamp(Math.round(128 + 96 * (at(x - 1, y) - at(x + 1, y))), 0, 255);
+      data[i + 1] = clamp(Math.round(128 + 96 * (at(x, y - 1) - at(x, y + 1))), 0, 255);
+    }
+  }
+  buildingDetail = makeTex(data, size, false);
+  buildingDetail.name = 'Building detail';
+  buildingDetail.anisotropy = Math.min(4, buildingDetail.anisotropy);
+  return buildingDetail;
+}
+
+// The authored UVs wrap cylinders and roofs. Box instances scale their UVs
+// along each face so a door and a wall can use the same panel finish.
+export function buildingFinish(material, { metal = false, width = 1, height = 1 } = {}) {
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.tBuildingDetail = { value: getBuildingDetail() };
+    shader.uniforms.finishSize = { value: new THREE.Vector2(width, height) };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\n uniform vec2 finishSize; varying vec2 vFinish;')
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vFinish = uv * finishSize;
+        #ifdef USE_INSTANCING
+          vec3 span = vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz));
+          vec3 p = (position + .5) * span;
+          ${metal ? 'vFinish *= vec2(abs(normal.x) > .7 ? span.z : span.x, abs(normal.y) > .7 ? span.z : span.y);' :
+            'vFinish = vec2(abs(normal.x) > abs(normal.z) ? p.z : p.x, abs(normal.y) > .7 ? p.z : p.y);'}
+        #endif`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\n uniform sampler2D tBuildingDetail; varying vec2 vFinish;')
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        vec4 finish = texture2D(tBuildingDetail, vFinish / vec2(3.3, 5.7)) - .5;
+        vec2 panel = vFinish / ${metal ? 'vec2(1.12, 1.42)' : 'vec2(3.5, 2.4)'};
+        vec2 edge = abs(fract(panel - .5) - .5);
+        vec2 aa = max(fwidth(panel), vec2(.001));
+        vec2 joint = (1.0 - smoothstep(vec2(.006), vec2(.019) + aa, edge)) * (1.0 - smoothstep(vec2(.025), vec2(.15), aa));
+        float seal = max(joint.x, joint.y * .8);
+        float stain = smoothstep(.02, .29, finish.a) * (.45 + .55 * (1.0 - fract(panel.y)));
+        diffuseColor.rgb *= 1.0 + finish.b * .23 - stain * ${metal ? '.19' : '.25'} - seal * ${metal ? '.30' : '.14'};
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(.81, .68, .54), stain * seal * ${metal ? '.32' : '.10'});
+        ${metal ? `
+        vec2 fastenerDistance = vec2(edge.x * 1.12, abs(fract(vFinish.y / .36) - .5) * .36);
+        float fastener = 1.0 - smoothstep(.012, .024, length(fastenerDistance));
+        diffuseColor.rgb += vec3(.07) * fastener * (1.0 - smoothstep(.005, .028, max(fwidth(vFinish.x), fwidth(vFinish.y))));
+        ` : ''}`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        roughnessFactor = clamp(roughnessFactor + finish.b * .18 + stain * .12 + seal * .12, .15, 1.0);`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        vec2 du = dFdx(vFinish), dv = dFdy(vFinish);
+        vec3 dp = dFdx(-vViewPosition), dq = dFdy(-vViewPosition);
+        float pixels = max(length(du), length(dv));
+        if (pixels < .12) {
+          vec3 a = cross(dq, normal), b = cross(normal, dp);
+          vec3 t = a * du.x + b * dv.x, bitangent = a * du.y + b * dv.y;
+          float strength = (1.0 - smoothstep(.025, .12, pixels)) * ${metal ? '.12' : '.26'};
+          vec3 relief = t * finish.r + bitangent * finish.g;
+          normal = normalize(normal + relief * strength * inversesqrt(max(1e-16, max(dot(t,t), dot(bitangent,bitangent)))));
+        }`);
+  };
+  material.customProgramCacheKey = () => `building-finish-${metal}`;
+  return material;
+}
+
 function buildPbrMaps(size, normalStrength, sample) {
   const height = new Float32Array(size * size);
   const albedo = new Uint8Array(size * size * 4);
